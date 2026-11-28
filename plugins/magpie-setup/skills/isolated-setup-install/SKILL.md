@@ -144,9 +144,15 @@ Drift severity:
   `Bash`, command running the user-scope `~/.claude/scripts/agent-guard.py`)
   — the deterministic guard from
   [`tools/agent-guard`](../../../../tools/agent-guard/README.md). Install
-  the script as `~/.claude/scripts/agent-guard.py` and populate
-  `~/.claude/scripts/guards.d/` from both the engine's bundled
-  `guards.d/*.py` and every skill-owned `skills/*/guards/*.py`
+  the script as `~/.claude/scripts/agent-guard.py` **with the generated
+  `policy_source.py` beside it** — the engine and the resolver are a pair
+  from the same framework version (`tools/agent-guard/src/agent_guard/`),
+  the hook command still runs only `agent-guard.py`, and the engine loads
+  the resolver from beside the running path, so an install with one file
+  but not the other is a defect, not a supported shape: without the
+  resolver every vetted label write fails closed naming the missing file.
+  Then populate `~/.claude/scripts/guards.d/` from both the engine's
+  bundled `guards.d/*.py` and every skill-owned `skills/*/guards/*.py`
   (so skill-owned guards like `mention` / `mark-ready` are active),
   alongside the other user-scope scripts (Step P); wire the
   `PreToolUse` entry once, and preserve any pre-existing `hooks`
@@ -183,6 +189,11 @@ Before walking any install step, confirm with the user:
    into `~/.claude-config/scripts/` rather than `cp`-ing into
    `~/.claude/scripts/` — the symlink approach is what makes
    sync push the upgrades to other machines automatically.
+   **Link the agent-guard pair together**: `agent-guard.py` and
+   `policy_source.py` are symlinked into the same directory on both
+   sides, because the engine loads the resolver from beside the
+   running (linked) path — a link to the engine without its resolver
+   beside the link fails closed.
    **Except `container-gateway-hook.sh`**, which is always a plain
    copy owned by the user: the managed-settings dispatcher that runs
    it refuses a symlink, whose target could be swapped after the

@@ -151,6 +151,14 @@ Walk each:
    Surface instead the plugin's version against the framework's (refresh with `/plugin`), and any leftover user-scope copy from earlier hand-wiring.
 
    Only when the plugin is **not** enabled does the user-scope wiring apply; diff it like any other script, per [`script-inventory.md`](script-inventory.md).
+   The engine is a **pair** — `agent-guard.py` and the `policy_source.py`
+   beside it — from one framework version; flag a missing resolver or a
+   resolver that differs from the framework's generated copy as drift, and
+   repair it through the
+   [`setup-isolated-setup-install`](../isolated-setup-install/SKILL.md) Step P
+   re-install, which lays down both files together. Do not repair it by hand-copying
+   one file or by any override: an old install with the engine alone refuses
+   every vetted label write closed, naming the missing file.
 
    **Either way, confirm the guard actually denies.**
    A `git commit --no-verify --dry-run` is the cheap canary: the bundled `no-verify` guard blocks it before the commit runs, so a command that goes through means the hook is not firing, whatever the files and settings say.

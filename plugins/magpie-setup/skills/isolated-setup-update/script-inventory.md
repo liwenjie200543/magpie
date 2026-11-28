@@ -62,9 +62,17 @@ enabled, against the union of the engine's bundled
 missing framework or skill guards, and stale copies. A new skill guard
 present in the framework but absent here is the most common drift on
 that wiring, and re-syncing `guards.d` activates it with **no
-`settings.json` change**. The engine itself is
+`settings.json` change**. The engine itself is a **pair**:
 `~/.claude/scripts/agent-guard.py` against
-`tools/agent-guard/src/agent_guard/__init__.py`.
+`tools/agent-guard/src/agent_guard/__init__.py`, and
+`~/.claude/scripts/policy_source.py` against
+`tools/agent-guard/src/agent_guard/policy_source.py` (the copy
+`tools/dev/sync-policy-source.py` generates; the shipped trees in
+`plugins/magpie-agent-guard/…` carry the same bytes). A missing
+resolver, or one that differs from the guard's copy of the same
+framework version, is drift like any other: the engine then fails
+every vetted label write closed naming the missing or mismatched
+file, and the re-install path below restores both files together.
 
 ## Rename migration: `claude-iso.sh` to `agent-iso.sh`
 

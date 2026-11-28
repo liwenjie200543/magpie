@@ -2024,6 +2024,13 @@ skill-contributed guard activates on the next `/magpie-setup` /
 mkdir -p ~/.claude/scripts/guards.d
 cp /path/to/magpie/tools/agent-guard/src/agent_guard/__init__.py \
     ~/.claude/scripts/agent-guard.py
+# The engine and its generated resolver install as a pair, from the same
+# framework version: the engine loads policy_source.py from beside itself
+# (Path(__file__).with_name), and without it every vetted label write fails
+# closed naming the missing file. tools/dev/sync-policy-source.py generates
+# the copy; check-family-plugins.py keeps the shipped trees in step.
+cp /path/to/magpie/tools/agent-guard/src/agent_guard/policy_source.py \
+    ~/.claude/scripts/policy_source.py
 # Bundled (universal) guards…
 cp /path/to/magpie/tools/agent-guard/src/agent_guard/guards.d/*.py \
     ~/.claude/scripts/guards.d/
@@ -3554,6 +3561,13 @@ ln -sfn ~/.claude-config/scripts/sandbox-bypass-warn.sh \
     ~/.claude/scripts/sandbox-bypass-warn.sh
 ln -sfn ~/.claude-config/scripts/sandbox-status-line.sh \
     ~/.claude/scripts/sandbox-status-line.sh
+
+# Agent-guard engine + resolver — one pair, linked into the same directory:
+# the engine loads policy_source.py from beside the running (linked) path.
+ln -sfn ~/.claude-config/scripts/agent-guard.py \
+    ~/.claude/scripts/agent-guard.py
+ln -sfn ~/.claude-config/scripts/policy_source.py \
+    ~/.claude/scripts/policy_source.py
 
 # (Optional) global claude-iso wrapper — see the wrapper section
 mkdir -p ~/.claude/agent-isolation
