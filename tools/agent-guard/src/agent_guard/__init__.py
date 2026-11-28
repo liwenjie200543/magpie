@@ -2114,9 +2114,11 @@ _UV_VALUE_OPTIONS = frozenset(
 )
 
 
-def _vetted_launch(argv: list[str]) -> tuple[str, str, str] | None:
-    """``(option, base, entry_point)`` for a ``uv run --project`` / ``uvx --from``
-    launch of a vetted dispatcher, or None for any other command."""
+def _vetted_launch(argv: list[str]) -> tuple[str, str, str, int] | None:
+    """``(option, base, entry_point, index)`` for a ``uv run --project`` /
+    ``uvx --from`` launch of a vetted dispatcher, or None for any other command.
+    ``index`` is the entry point's position in ``argv``, so the caller can read
+    what the dispatcher was asked to run."""
     if not argv or argv[0] not in ("uv", "uvx"):
         return None
     # `uv` takes its options on either side of `run` (`uv --project X run …`
@@ -2150,7 +2152,295 @@ def _vetted_launch(argv: list[str]) -> tuple[str, str, str] | None:
         break
     if needs_run or base is None or i >= len(rest) or rest[i] not in VETTED_ENTRY_POINTS:
         return None
-    return option, base, rest[i]
+    return option, base, rest[i], len(argv) - len(rest) + i
+
+
+#: ``vetted-op``'s own options that take a value, so the value is not read as
+#: the operation name. Matches the dispatcher's `argparse` definitions.
+_VETTED_VALUE_OPTIONS = frozenset({"--caller", "--config", "--policy-from", "--save"})
+
+#: Vetted operations that stand in for a ``gh`` write a contributed guard
+#: already enforces. They reach the contributed guards as the ``vetted-op`` and
+#: ``vetted-op:<operation>`` kinds, with ``GuardContext.vetted_op`` handing over
+#: the operation and its arguments — so moving a call from ``gh`` into the
+#: operation does not move it out of the guard's sight. ``pr-remove-label`` is
+#: not here: removing the ready label is not a step rule 1b guards, and the
+#: entry is added with the rule that needs it.
+VETTED_GUARDED_OPS = frozenset({"pr-add-label"})
+
+
+def vetted_op_call(argv: list[str]) -> tuple[str, list[str]] | None:
+    """``(operation, arguments)`` when ``argv`` launches a ``vetted-op`` operation.
+
+    Only the write dispatcher is recognised: ``vetted-op-read`` and the tracker
+    entry points run operations no guard has a rule for. Options come before the
+    operation and ``--opt=value`` is accepted, as `argparse` accepts them, with
+    ``--`` ending them as it does. An option the catalogue does not define ends
+    the reading (None): the dispatcher's own parser refuses such a command, so
+    there is no write for a guard to miss.
+    """
+    launch = _vetted_launch(argv)
+    if launch is None:
+        return None
+    _option, _base, entry, index = launch
+    if entry != "vetted-op":
+        return None
+    args = argv[index + 1 :]
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok == "--dry-run":
+            i += 1
+            continue
+        if tok in _VETTED_VALUE_OPTIONS:
+            i += 2
+            continue
+        if tok.startswith("--") and tok.split("=", 1)[0] in _VETTED_VALUE_OPTIONS:
+            i += 1
+            continue
+        if tok.startswith("-"):
+            return None  # an option the catalogue does not define
+        break
+    if i >= len(args):
+        return None
+    return args[i], args[i + 1 :]
+
+
+#: The policy file ``vetted-op`` discovers inside each config layer
+#: (``tools/vetted-ops/README.md`` → *Configuration*).
+VETTED_POLICY_RELATIVE = Path("tools/vetted-ops/config.toml")
+
+#: The approved-policy directory and the operator's own git table kept in it
+#: (``tools/vetted-ops/src/vetted_ops/config.py`` → ``APPROVED_RELATIVE_DIR``,
+#: ``OPERATOR_GIT_FILE``). Only the operator writes there, which is what makes
+#: a ``checkouts`` entry an authorisation rather than a hint.
+VETTED_APPROVED_RELATIVE = Path(".config/apache-magpie/vetted-ops")
+VETTED_OPERATOR_FILE = "operator-git.toml"
+
+
+def vetted_policy_paths(base: Path) -> list[Path]:
+    """Every file ``vetted-op`` may read its policy from for a checkout at ``base``.
+
+    The same layers, in the same order, as ``candidates()`` in
+    ``tools/vetted-ops/src/vetted_ops/config.py``: the committed file, then each
+    personal layer.
+    """
+    return [base / OVERRIDES_DIR / VETTED_POLICY_RELATIVE] + [
+        layer / VETTED_POLICY_RELATIVE for layer in personal_layers(base)
+    ]
+
+
+def _expand_account(raw: str, home: str) -> str:
+    """``~`` against the account's home, as ``_expand_home`` in ``tools/vetted-ops`` reads it."""
+    if raw == "~":
+        return home
+    if raw.startswith("~/"):
+        return os.path.join(home, raw[2:])
+    return raw
+
+
+def vetted_operator_checkouts(home: str | None = None) -> dict[str, set[str]] | None:
+    """Each upstream's authorised checkouts, from the operator's own git table.
+
+    ``[<owner/repo>] checkouts = [...]`` in `VETTED_OPERATOR_FILE` under the
+    approved-policy directory, read the way ``_operator_checkouts()`` in
+    ``tools/vetted-ops/src/vetted_ops/git_ops.py`` reads it: absolute paths,
+    ``~`` against the account's home, and no file-system probing of the entries
+    themselves, so an unlisted path learns nothing.
+
+    ``{}`` when the operator lists none; ``None`` when the table cannot be
+    established at all — no account home (Windows), a symlink, or a file that
+    cannot be read or parsed. ``None`` is not "nothing is authorised": it means
+    the authorisation cannot be checked, and the caller must not guess.
+    """
+    root = home if home is not None else _account_home()
+    if not root:
+        return None
+    path = Path(root) / VETTED_APPROVED_RELATIVE / VETTED_OPERATOR_FILE
+    try:
+        if path.is_symlink():
+            return None
+        if not path.is_file():
+            return {}
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    # Imported here, not at the top: the module must import on a pre-3.11
+    # ``python3`` so ``_reexec_under_supported_python`` can run.
+    import tomllib
+
+    try:
+        raw = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+    found: dict[str, set[str]] = {}
+    for repo, table in raw.items():
+        entries = table.get("checkouts", []) if isinstance(table, dict) else []
+        if isinstance(entries, list):
+            found[repo] = {
+                os.path.abspath(_expand_account(entry, root))
+                for entry in entries
+                if isinstance(entry, str) and entry
+            }
+    return found
+
+
+def _vetted_policy_from(args: list[str]) -> tuple[str | None, int]:
+    """``(--policy-from value, how many times it was given)``, both spellings.
+
+    Read here rather than through ``_opt_value`` because this one decides
+    whether a directory is authorised: an empty short flag would also match a
+    bare ``=value`` token, which is not this option.
+    """
+    values: list[str] = []
+    for i, tok in enumerate(args):
+        if tok == "--policy-from":
+            if i + 1 < len(args):
+                values.append(args[i + 1])
+        elif tok.startswith("--policy-from="):
+            values.append(tok.split("=", 1)[1])
+    return (values[0] if values else None), len(values)
+
+
+def _policy_upstream(path: Path) -> tuple[str | None, str | None]:
+    """``([repos] upstream, why the file is unusable)`` for one policy candidate.
+
+    ``(None, None)`` means there is no such file: the caller moves to the next
+    candidate, as the dispatcher does. A file that exists but cannot be used —
+    unreadable, not TOML, no valid ``[repos] upstream`` — is an error, because
+    the dispatcher stops on it rather than falling through, and a guard that
+    skipped to a lower layer would check a policy that is not the one written.
+
+    A symlink is not the caller's business here: ``_effective_policy`` handles
+    it per layer, matching how the dispatcher treats each one.
+    """
+    try:
+        if not path.is_file():
+            return None, None
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"{path} cannot be read ({exc.__class__.__name__})"
+    # Imported here for the pre-3.11 import path the module docstring explains.
+    import tomllib
+
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        return None, f"{path} is not valid TOML ({exc})"
+    repos = data.get("repos")
+    upstream = repos.get("upstream") if isinstance(repos, dict) else None
+    if isinstance(upstream, str) and _REPO_SLUG.fullmatch(upstream):
+        return upstream, None
+    return None, f"{path} names no valid [repos] upstream"
+
+
+def _effective_policy(base: Path) -> tuple[Path | None, str | None, str | None]:
+    """The policy ``vetted-op`` would act on for ``base``, picked as ``_discover`` picks it.
+
+    First match wins, committed file first, so a personal layer below it never
+    takes effect — demanding agreement across layers would block a label the
+    dispatcher would have written. A symlink on the committed path is refused,
+    because the link target is a file the agent can write; a personal one is
+    skipped, as ``_discover_optional`` skips it.
+    """
+    for index, path in enumerate(vetted_policy_paths(base)):
+        if path.is_symlink():
+            if index == 0:
+                return path, None, f"{path} is a symlink; the dispatcher refuses that config"
+            continue
+        upstream, error = _policy_upstream(path)
+        if error:
+            return path, None, error
+        if upstream is not None:
+            return path, upstream, None
+    return None, None, None
+
+
+def vetted_policy(
+    argv: list[str], cwd: str | None = None, home: str | None = None
+) -> dict[str, object] | None:
+    """The policy a ``vetted-op`` launch will act on, and its ``[repos] upstream``.
+
+    ``pr-add-label`` names no repository on the command line: the operation
+    reads it from the policy, found from the working directory or
+    ``--policy-from`` exactly as ``load_policy`` in ``tools/vetted-ops`` finds
+    it. A guard enforcing a rule *on that repository* therefore has to read the
+    same file, not the checkout's default — the two differ whenever the operator
+    triages another project.
+
+    The order is the write entry point's, and it matters: a ``--policy-from``
+    directory is authorised against the operator's own `VETTED_OPERATOR_FILE`
+    *before* any file is looked at, so an unlisted directory is not even probed;
+    the policy is then the first candidate that exists (committed first); and a
+    policy adopted through ``--policy-from`` must be for an upstream whose
+    operator table lists that very checkout. The files are read, never executed:
+    running the dispatcher here would run agent-authored code before the write
+    is approved. Approval itself is still the dispatcher's to check — it refuses
+    an unapproved copy.
+
+    Returns None when ``argv`` is not a ``vetted-op`` launch. Otherwise a dict
+    with ``upstream_repo`` (``None`` when it is not certain), ``policy`` (the
+    file that takes effect), ``policies`` (every candidate path) and ``error``
+    (why the target is not certain, if it is not).
+    """
+    launch = _vetted_launch(argv)
+    if launch is None or launch[2] != "vetted-op":
+        return None
+    args = argv[launch[3] + 1 :]
+    policy_from, given = _vetted_policy_from(args)
+    result: dict[str, object] = {"upstream_repo": None, "policy": None, "policies": [], "error": None}
+    if given > 1:
+        result["error"] = "--policy-from is given more than once; the dispatcher refuses that"
+        return result
+
+    checkouts: dict[str, set[str]] | None = None
+    if policy_from is not None:
+        # Authorisation first, in the dispatcher's order: it refuses a directory
+        # the operator did not list before it touches the file system, so
+        # nothing inside an unlisted checkout is read here either.
+        if not os.path.isabs(policy_from):
+            result["error"] = (
+                "--policy-from must be an absolute directory, which is what the dispatcher requires"
+            )
+            return result
+        checkouts = vetted_operator_checkouts(home)
+        if checkouts is None:
+            result["error"] = (
+                f"the operator's {VETTED_OPERATOR_FILE} cannot be read, so --policy-from "
+                f"{policy_from} cannot be authorised"
+            )
+            return result
+        base = Path(os.path.normpath(os.path.abspath(policy_from)))
+        if not any(str(base) in paths for paths in checkouts.values()):
+            result["error"] = (
+                f"--policy-from {base} is not a checkout the operator's {VETTED_OPERATOR_FILE} "
+                "lists; the dispatcher refuses it too"
+            )
+            return result
+    else:
+        base = Path(os.path.normpath(os.path.abspath(cwd or os.getcwd())))
+
+    candidates = vetted_policy_paths(base)
+    result["policies"] = [str(path) for path in candidates]
+    chosen, upstream, error = _effective_policy(base)
+    if error:
+        result["error"] = error
+        return result
+    if upstream is None:
+        result["error"] = "no vetted-ops policy at " + " or ".join(str(path) for path in candidates)
+        return result
+    if checkouts is not None and str(base) not in checkouts.get(upstream, set()):
+        result["error"] = (
+            f"the policy in {base} is for {upstream}, whose {VETTED_OPERATOR_FILE} table "
+            "does not list that checkout"
+        )
+        return result
+    result["upstream_repo"] = upstream
+    result["policy"] = str(chosen) if chosen is not None else None
+    return result
 
 
 def _account_home() -> str | None:
@@ -2345,7 +2635,7 @@ def guard_vetted_ops_spelling(seg: Segment, cwd: str | None = None, harness: str
     launch = _vetted_launch(seg.argv)
     if launch is None:
         return None
-    option, base, entry = launch
+    option, base, entry, _index = launch
     tool = VETTED_ENTRY_POINTS[entry]
     stable = VETTED_STABLE_BASE + tool
     base = base.rstrip("/")
@@ -2417,7 +2707,10 @@ BUILTIN_GUARDS: tuple[Callable[[Segment, str | None], str | None], ...] = (
 # Only commands in these families are inspected; everything else takes the
 # instant fast path. Bundled and contributed guards alike operate on the
 # `gh` / `git` outbound/destructive surface and on `lefthook`, whose
-# `install` can undo the whole-user hook setup.
+# `install` can undo the whole-user hook setup. A vetted label write is
+# inspected too, as `vetted-op:<operation>`: it runs the same `gh pr edit` a
+# guard enforces, so moving the call into the operation must not move it out
+# of the guard's sight.
 GUARDED_HEADS = frozenset({"gh", "git", "lefthook"})
 
 # Colon-separated extra guard directories, searched before the discovered ones.
@@ -2463,6 +2756,27 @@ class GuardContext:
 
     def gh_subcommand(self) -> tuple[str, str] | None:
         return gh_subcommand(self.argv)
+
+    def vetted_op(self) -> tuple[str, list[str]] | None:
+        """``(operation, arguments)`` when this segment launches ``vetted-op``.
+
+        A label write that moved into ``pr-add-label`` / ``pr-remove-label`` runs
+        the ``gh pr edit`` a guard enforces, so a guard written for the ``gh``
+        form reads the operation here and keeps its rule in force.
+        """
+        return vetted_op_call(self.argv)
+
+    def vetted_policy(self) -> dict[str, object] | None:
+        """The policy this ``vetted-op`` launch reads — see :func:`vetted_policy`.
+
+        The vetted label operations name no repository: they write to the
+        policy's ``[repos] upstream``. A guard that checks a rule *on the target
+        repository* reads the target here rather than from the checkout, and
+        gets the same policy the dispatcher would pick, including the
+        ``--policy-from`` authorisation. ``None`` when this is not a
+        ``vetted-op`` launch.
+        """
+        return vetted_policy(self.argv, self.cwd)
 
     def git_subcommand(self) -> str | None:
         """The ``git`` subcommand (``\"commit\"``, ``\"push\"``, ...), skipping
@@ -2759,12 +3073,21 @@ def guarded_head(argv: list[str]) -> str | None:
 
 
 def command_kinds(seg: Segment) -> set[str]:
-    """The command-family tags a segment matches, e.g. ``{"git", "git:commit"}``."""
+    """The command-family tags a segment matches, e.g. ``{"git", "git:commit"}``.
+
+    A vetted label write is tagged too (``{"vetted-op", "vetted-op:pr-add-label"}``):
+    it runs the same ``gh pr edit`` a contributed guard enforces, so the guard
+    must keep seeing it after the skill moves the call into the operation.
+    """
     kinds: set[str] = set()
     if not seg.argv:
         return kinds
     head = guarded_head(seg.argv)
     if head is None:
+        call = vetted_op_call(seg.argv)
+        if call is not None and call[0] in VETTED_GUARDED_OPS:
+            kinds.add("vetted-op")
+            kinds.add(f"vetted-op:{call[0]}")
         return kinds
     kinds.add(head)
     if head == "git":
@@ -2950,12 +3273,13 @@ def dispatch(command: str, cwd: str | None = None, harness: str | None = None) -
             )
         if seg.argv and seg.argv[0] in ("uv", "uvx"):
             # Checked here rather than as a guarded head: a vetted launch is the
-            # only `uv` rule, and contributed guards stay on `gh` / `git`.
+            # only `uv` rule. `command_kinds` still tags the label operations a
+            # contributed guard enforces, so those reach it like their `gh` form.
             reason = guard_vetted_ops_spelling(seg, cwd, harness)
             if reason:
                 return reason
-            continue
-        if not seg.argv or guarded_head(seg.argv) is None:
+        kinds = command_kinds(seg)
+        if not kinds:
             continue  # fast path — non-guarded command family
         # Bundled guards (trusted, in-process; each self-filters its command).
         for builtin in BUILTIN_GUARDS:
@@ -2968,7 +3292,6 @@ def dispatch(command: str, cwd: str | None = None, harness: str | None = None) -
         # Contributed guards, discovered lazily once per command.
         if contributed is None:
             contributed = discover_guards()
-        kinds = command_kinds(seg)
         ctx = GuardContext(seg, cwd)
         for fn, triggers in contributed:
             if triggers is not None and not (triggers & kinds):
@@ -3004,7 +3327,7 @@ def vetted_ops_ask(command: str, home: str | None = None) -> str | None:
         launch = _vetted_launch(seg.argv)
         if launch is None:
             continue
-        _option, base, entry = launch
+        _option, base, entry, _index = launch
         base = base.rstrip("/")
         if base.startswith(VETTED_STABLE_BASE):
             path = root / ".claude" / "magpie" / base[len(VETTED_STABLE_BASE) :]
