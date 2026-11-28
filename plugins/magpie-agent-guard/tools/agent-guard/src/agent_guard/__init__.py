@@ -103,6 +103,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 # --------------------------------------------------------------------------- #
 # Configuration / constants
@@ -2209,83 +2210,56 @@ def vetted_op_call(argv: list[str]) -> tuple[str, list[str]] | None:
     return args[i], args[i + 1 :]
 
 
-#: The policy file ``vetted-op`` discovers inside each config layer
-#: (``tools/vetted-ops/README.md`` → *Configuration*).
-VETTED_POLICY_RELATIVE = Path("tools/vetted-ops/config.toml")
+#: The read-only policy resolution the vetted-ops write entry points also run.
+#:
+#: ``policy_source.py`` beside this file is generated, byte for byte, from
+#: ``tools/vetted-ops/src/vetted_ops/policy_source.py`` by
+#: ``tools/dev/sync-policy-source.py``: one implementation of "which policy does
+#: this write act on, and which repository does it name", not two that drift.
+#: Loaded here rather than at the top of the module for the same reason the TOML
+#: reader is: on a pre-3.11 ``python3`` this module still has to import, so
+#: `_reexec_under_supported_python` can replace the interpreter.
+#:
+#: ``None`` when the resolver cannot be loaded at all — a hand-assembled copy
+#: left the file behind, or it is damaged: `vetted_policy` then refuses every
+#: vetted label write, which is the one rule that needs it, instead of the whole
+#: hook dying at import and taking every other rule with it.
+def _load_policy_source() -> Any:
+    """The generated resolver, as a package submodule or from beside this file.
 
-#: The approved-policy directory and the operator's own git table kept in it
-#: (``tools/vetted-ops/src/vetted_ops/config.py`` → ``APPROVED_RELATIVE_DIR``,
-#: ``OPERATOR_GIT_FILE``). Only the operator writes there, which is what makes
-#: a ``checkouts`` entry an authorisation rather than a hint.
-VETTED_APPROVED_RELATIVE = Path(".config/apache-magpie/vetted-ops")
-VETTED_OPERATOR_FILE = "operator-git.toml"
-
-
-def vetted_policy_paths(base: Path) -> list[Path]:
-    """Every file ``vetted-op`` may read its policy from for a checkout at ``base``.
-
-    The same layers, in the same order, as ``candidates()`` in
-    ``tools/vetted-ops/src/vetted_ops/config.py``: the committed file, then each
-    personal layer.
+    ``__package__`` alone does not decide it: a package whose ``__init__.py`` was
+    loaded from a path (a cached plugin copy, this engine's own discovery tests)
+    carries a package name that is not in ``sys.modules``, and importing a
+    ``.policy_source`` relative to it fails. Registered package first, then the
+    file beside this one. ``None`` only when neither yields a working module.
     """
-    return [base / OVERRIDES_DIR / VETTED_POLICY_RELATIVE] + [
-        layer / VETTED_POLICY_RELATIVE for layer in personal_layers(base)
-    ]
-
-
-def _expand_account(raw: str, home: str) -> str:
-    """``~`` against the account's home, as ``_expand_home`` in ``tools/vetted-ops`` reads it."""
-    if raw == "~":
-        return home
-    if raw.startswith("~/"):
-        return os.path.join(home, raw[2:])
-    return raw
-
-
-def vetted_operator_checkouts(home: str | None = None) -> dict[str, set[str]] | None:
-    """Each upstream's authorised checkouts, from the operator's own git table.
-
-    ``[<owner/repo>] checkouts = [...]`` in `VETTED_OPERATOR_FILE` under the
-    approved-policy directory, read the way ``_operator_checkouts()`` in
-    ``tools/vetted-ops/src/vetted_ops/git_ops.py`` reads it: absolute paths,
-    ``~`` against the account's home, and no file-system probing of the entries
-    themselves, so an unlisted path learns nothing.
-
-    ``{}`` when the operator lists none; ``None`` when the table cannot be
-    established at all — no account home (Windows), a symlink, or a file that
-    cannot be read or parsed. ``None`` is not "nothing is authorised": it means
-    the authorisation cannot be checked, and the caller must not guess.
-    """
-    root = home if home is not None else _account_home()
-    if not root:
-        return None
-    path = Path(root) / VETTED_APPROVED_RELATIVE / VETTED_OPERATOR_FILE
     try:
-        if path.is_symlink():
+        if __package__ and __package__ in sys.modules:
+            try:
+                return importlib.import_module(".policy_source", __package__)
+            except ImportError:
+                pass
+        beside = Path(__file__).with_name("policy_source.py")
+        if not beside.is_file():
             return None
-        if not path.is_file():
-            return {}
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        spec = importlib.util.spec_from_file_location("agent_guard_policy_source", beside)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        # Registered before it runs: the module defines dataclasses, and
+        # resolving their annotations looks the defining module up here.
+        sys.modules[spec.name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(spec.name, None)
+            raise
+        return module
+    except Exception:
         return None
-    # Imported here, not at the top: the module must import on a pre-3.11
-    # ``python3`` so ``_reexec_under_supported_python`` can run.
-    import tomllib
 
-    try:
-        raw = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
-        return None
-    found: dict[str, set[str]] = {}
-    for repo, table in raw.items():
-        entries = table.get("checkouts", []) if isinstance(table, dict) else []
-        if isinstance(entries, list):
-            found[repo] = {
-                os.path.abspath(_expand_account(entry, root))
-                for entry in entries
-                if isinstance(entry, str) and entry
-            }
-    return found
+
+policy_source: Any = _load_policy_source()
 
 
 def _vetted_policy_from(args: list[str]) -> tuple[str | None, int]:
@@ -2305,60 +2279,6 @@ def _vetted_policy_from(args: list[str]) -> tuple[str | None, int]:
     return (values[0] if values else None), len(values)
 
 
-def _policy_upstream(path: Path) -> tuple[str | None, str | None]:
-    """``([repos] upstream, why the file is unusable)`` for one policy candidate.
-
-    ``(None, None)`` means there is no such file: the caller moves to the next
-    candidate, as the dispatcher does. A file that exists but cannot be used —
-    unreadable, not TOML, no valid ``[repos] upstream`` — is an error, because
-    the dispatcher stops on it rather than falling through, and a guard that
-    skipped to a lower layer would check a policy that is not the one written.
-
-    A symlink is not the caller's business here: ``_effective_policy`` handles
-    it per layer, matching how the dispatcher treats each one.
-    """
-    try:
-        if not path.is_file():
-            return None, None
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        return None, f"{path} cannot be read ({exc.__class__.__name__})"
-    # Imported here for the pre-3.11 import path the module docstring explains.
-    import tomllib
-
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
-        return None, f"{path} is not valid TOML ({exc})"
-    repos = data.get("repos")
-    upstream = repos.get("upstream") if isinstance(repos, dict) else None
-    if isinstance(upstream, str) and _REPO_SLUG.fullmatch(upstream):
-        return upstream, None
-    return None, f"{path} names no valid [repos] upstream"
-
-
-def _effective_policy(base: Path) -> tuple[Path | None, str | None, str | None]:
-    """The policy ``vetted-op`` would act on for ``base``, picked as ``_discover`` picks it.
-
-    First match wins, committed file first, so a personal layer below it never
-    takes effect — demanding agreement across layers would block a label the
-    dispatcher would have written. A symlink on the committed path is refused,
-    because the link target is a file the agent can write; a personal one is
-    skipped, as ``_discover_optional`` skips it.
-    """
-    for index, path in enumerate(vetted_policy_paths(base)):
-        if path.is_symlink():
-            if index == 0:
-                return path, None, f"{path} is a symlink; the dispatcher refuses that config"
-            continue
-        upstream, error = _policy_upstream(path)
-        if error:
-            return path, None, error
-        if upstream is not None:
-            return path, upstream, None
-    return None, None, None
-
-
 def vetted_policy(
     argv: list[str], cwd: str | None = None, home: str | None = None
 ) -> dict[str, object] | None:
@@ -2366,20 +2286,17 @@ def vetted_policy(
 
     ``pr-add-label`` names no repository on the command line: the operation
     reads it from the policy, found from the working directory or
-    ``--policy-from`` exactly as ``load_policy`` in ``tools/vetted-ops`` finds
-    it. A guard enforcing a rule *on that repository* therefore has to read the
-    same file, not the checkout's default — the two differ whenever the operator
-    triages another project.
+    ``--policy-from`` exactly as the dispatcher finds it. A guard enforcing a
+    rule *on that repository* therefore has to read the same file, not the
+    checkout's default — the two differ whenever the operator triages another
+    project.
 
-    The order is the write entry point's, and it matters: a ``--policy-from``
-    directory is authorised against the operator's own `VETTED_OPERATOR_FILE`
-    *before* any file is looked at, so an unlisted directory is not even probed;
-    the policy is then the first candidate that exists (committed first); and a
-    policy adopted through ``--policy-from`` must be for an upstream whose
-    operator table lists that very checkout. The files are read, never executed:
-    running the dispatcher here would run agent-authored code before the write
-    is approved. Approval itself is still the dispatcher's to check — it refuses
-    an unapproved copy.
+    The resolution itself is ``policy_source.resolve``: the same function
+    `cli.main` and `batch.load_policy` run, so the target, the authorisation of a
+    ``--policy-from`` checkout and the refusal reasons are the write entry
+    point's own, not a second opinion. Nothing is executed to get them: the
+    dispatcher would run agent-authored code before the write is approved.
+    Approval of the copy is still the dispatcher's to check.
 
     Returns None when ``argv`` is not a ``vetted-op`` launch. Otherwise a dict
     with ``upstream_repo`` (``None`` when it is not certain), ``policy`` (the
@@ -2395,51 +2312,38 @@ def vetted_policy(
     if given > 1:
         result["error"] = "--policy-from is given more than once; the dispatcher refuses that"
         return result
+    if policy_source is None:
+        # A hand-assembled copy without the generated resolver: the target
+        # repository cannot be established, so rule 1b refuses (fail closed).
+        result["error"] = "the shared policy resolver (policy_source.py) is not beside agent-guard"
+        return result
 
-    checkouts: dict[str, set[str]] | None = None
+    # The operator's own files, for the authorisation a `--policy-from` needs.
+    # Without an account home (Windows) there is nothing to authorise against,
+    # and `policy_source` refuses rather than treating that as "none listed".
+    operator = None
     if policy_from is not None:
-        # Authorisation first, in the dispatcher's order: it refuses a directory
-        # the operator did not list before it touches the file system, so
-        # nothing inside an unlisted checkout is read here either.
-        if not os.path.isabs(policy_from):
-            result["error"] = (
-                "--policy-from must be an absolute directory, which is what the dispatcher requires"
+        root = home if home is not None else _account_home()
+        if root:
+            operator = policy_source.Operator(
+                table=policy_source.approved_dir(Path(root)) / policy_source.OPERATOR_GIT_FILE,
+                home=Path(root),
             )
-            return result
-        checkouts = vetted_operator_checkouts(home)
-        if checkouts is None:
-            result["error"] = (
-                f"the operator's {VETTED_OPERATOR_FILE} cannot be read, so --policy-from "
-                f"{policy_from} cannot be authorised"
-            )
-            return result
-        base = Path(os.path.normpath(os.path.abspath(policy_from)))
-        if not any(str(base) in paths for paths in checkouts.values()):
-            result["error"] = (
-                f"--policy-from {base} is not a checkout the operator's {VETTED_OPERATOR_FILE} "
-                "lists; the dispatcher refuses it too"
-            )
-            return result
-    else:
-        base = Path(os.path.normpath(os.path.abspath(cwd or os.getcwd())))
-
-    candidates = vetted_policy_paths(base)
-    result["policies"] = [str(path) for path in candidates]
-    chosen, upstream, error = _effective_policy(base)
-    if error:
-        result["error"] = error
-        return result
-    if upstream is None:
-        result["error"] = "no vetted-ops policy at " + " or ".join(str(path) for path in candidates)
-        return result
-    if checkouts is not None and str(base) not in checkouts.get(upstream, set()):
-        result["error"] = (
-            f"the policy in {base} is for {upstream}, whose {VETTED_OPERATOR_FILE} table "
-            "does not list that checkout"
+    try:
+        source = policy_source.resolve(
+            cwd=Path(cwd) if cwd else None,
+            policy_from=Path(policy_from) if policy_from is not None else None,
+            personal=personal_layers,
+            operator=operator,
         )
+    except policy_source.ConfigError as exc:
+        result["error"] = str(exc)
         return result
-    result["upstream_repo"] = upstream
-    result["policy"] = str(chosen) if chosen is not None else None
+    result["upstream_repo"] = source.upstream
+    result["policy"] = str(source.policy)
+    result["policies"] = [
+        str(path) for path in policy_source.candidates(source.base, personal_layers(source.base))
+    ]
     return result
 
 

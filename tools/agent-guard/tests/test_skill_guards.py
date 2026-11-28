@@ -20,7 +20,9 @@ discovery path — exactly how an adopter runs them. ``MAGPIE_GUARD_DIRS`` point
 the dispatcher at the canonical plugin or skill guard directories in this repo, so
 these tests fail if a guard file is moved, renamed, or broken."""
 
+import importlib.util
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -684,27 +686,30 @@ def test_mark_ready_reads_the_policy_behind_policy_from(monkeypatch, tmp_path):
 
 def test_mark_ready_refuses_an_unlisted_policy_from_before_reading_it(monkeypatch, tmp_path):
     # The dispatcher refuses a directory the operator did not list before it
-    # touches the file system, so no policy in it is read here either.
+    # touches the file system, so no policy in it is read here either — the
+    # guard runs the dispatcher's own `policy_source.policy_from_checkout`.
     site = tmp_path / "site"
     write_policy(site, "site/up")
     write_operator(tmp_path / "home", [tmp_path / "elsewhere"], upstream="site/up")
     with_home(tmp_path / "home", monkeypatch)
     reads = []
-    original = agent_guard._policy_upstream
+    original = agent_guard.policy_source.read_regular_file
 
     def counting(path):
         reads.append(path)
         return original(path)
 
-    monkeypatch.setattr(agent_guard, "_policy_upstream", counting)
+    monkeypatch.setattr(agent_guard.policy_source, "read_regular_file", counting)
     calls = []
     cmd = (
         "uv run --project ~/.claude/magpie/vetted-ops vetted-op --caller pr-management-triage "
         f'--policy-from "{site.as_posix()}" pr-add-label 5 "ready for maintainer review"'
     )
     reason = in_checkout(tmp_path, monkeypatch, _vetted_handler("0", calls))(cmd)
-    assert reason and "is not a checkout the operator's" in reason
-    assert reads == []
+    assert reason and "is not a checkout your" in reason
+    # The operator's own table is read — it is the authorisation — but nothing
+    # inside the unlisted checkout is.
+    assert not [path for path in reads if path.name == "config.toml"]
     assert calls == []
 
 
@@ -737,7 +742,7 @@ def test_mark_ready_denies_a_policy_from_whose_policy_names_another_upstream(mon
         f'--policy-from "{site.as_posix()}" pr-add-label 5 "ready for maintainer review"'
     )
     reason = in_checkout(tmp_path, monkeypatch, _vetted_handler("0", calls))(cmd)
-    assert reason and "does not list that checkout" in reason
+    assert reason and "does not list" in reason and "as a checkout" in reason
     assert calls == []
 
 
@@ -809,6 +814,38 @@ def test_mark_ready_vetted_operation_honours_the_override(monkeypatch, tmp_path)
         f"MAGPIE_ALLOW_MARK_READY=1 {VETTED_READY}"
     )
     assert reason is None
+    assert calls == []
+
+
+def test_mark_ready_denies_when_the_shared_resolver_is_not_installed(monkeypatch):
+    # A hand-assembled copy of the engine without the generated resolver: every
+    # other rule keeps working, and this one refuses instead of the hook dying.
+    monkeypatch.setattr(agent_guard, "policy_source", None)
+    monkeypatch.setattr(agent_guard, "_run", fake_run(lambda a: None))
+    reason = dispatch(VETTED_READY)
+    assert reason and "shared policy resolver" in reason
+    assert dispatch('gh pr edit 5 --repo o/r --add-label "area:scheduler"') is None
+
+
+def test_mark_ready_fails_closed_where_the_policy_cannot_be_read_safely(monkeypatch, tmp_path):
+    # The real reader needs `O_NOFOLLOW` and `O_DIRECTORY`. Where they are
+    # missing it raises on its first open, and the write is refused: the guard
+    # must not then fall back to the checkout's default repository, which can be
+    # another project's fork. (`conftest.py` stands the reader in for every
+    # other test on such a platform; this one puts the real one back.)
+    if hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY"):
+        pytest.skip("the real reader runs here; this pins its POSIX-only refusal")
+    write_policy(tmp_path, "fork/checkout")
+    spec = importlib.util.spec_from_file_location(
+        "agent_guard_policy_source_unpatched", Path(agent_guard.__file__).with_name("policy_source.py")
+    )
+    fresh = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = fresh
+    spec.loader.exec_module(fresh)
+    monkeypatch.setattr(agent_guard, "policy_source", fresh)
+    calls = []
+    reason = in_checkout(tmp_path, monkeypatch, _vetted_handler("0", calls))(VETTED_READY)
+    assert reason and "reading the policy raised" in reason
     assert calls == []
 
 

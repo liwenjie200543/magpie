@@ -373,7 +373,13 @@ export function processTriageCommand(
 
   // Initialize state on triage skill invocation or candidate listing
   const isListCommand = /\bgh\s+pr\s+list\b/i.test(command);
-  const isTriageInvocation = /\b(?:pr-triage|pr-stale-sweep|pr-management(?:\s+|-)triage)\b/i.test(command);
+  // The dispatcher runs one fixed operation, so it never starts a sweep: the
+  // skill name in `vetted-op --caller pr-management-triage …` is an argument,
+  // and reading it as a launch would turn the label write of a finished sweep's
+  // last PR into a fresh one.
+  const isDispatcherCall = /\bvetted-op\b/i.test(command);
+  const isTriageInvocation =
+    !isDispatcherCall && /\b(?:pr-triage|pr-stale-sweep|pr-management(?:\s+|-)triage)\b/i.test(command);
 
   if (isListCommand || (!current && isTriageInvocation)) {
     // Check if command specifies a limit flag (e.g. --limit 20, --limit=20, -L 20, -L=20)

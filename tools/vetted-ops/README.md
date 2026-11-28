@@ -691,6 +691,14 @@ It prints one JSON object and nothing else: `policy` (the discovered path, or `n
 
 When `approved` is `false`, the user reviews the policy and approves it again in their own terminal, with the command under [Configuration](#configuration).
 
+### One resolution, also used by the guard
+
+Which policy a command acts on, and which repository its `[repos] upstream` names, is decided in exactly one place:
+[`policy_source.py`](src/vetted_ops/policy_source.py).
+`vetted-op`'s `--policy-from` path, `batch-check` and `agent-guard`'s rule 1b all call `policy_source.resolve`, so the guard that refuses a premature `ready for maintainer review` label reads the head of the same repository the label write will reach — never the checkout's default one.
+The guard cannot import this package (it runs as a single file, with no installed environment), so it carries a generated copy, `tools/agent-guard/src/agent_guard/policy_source.py`; `tools/dev/sync-policy-source.py` writes it, and its pre-commit hook fails when the two differ.
+Nothing in that path executes: the files are read, authorised and parsed, and the dispatcher is never run to ask it.
+
 ### Saving a read instead of printing it
 
 ```bash

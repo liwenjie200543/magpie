@@ -54,7 +54,7 @@ def _policy(ctx):
     try:
         return ctx.vetted_policy() or {}
     except Exception as exc:
-        return {"error": f"reading the policy raised {exc.__class__.__name__}"}
+        return {"error": f"reading the policy raised {exc.__class__.__name__}: {exc}"}
 
 
 def _ready_add(ctx):

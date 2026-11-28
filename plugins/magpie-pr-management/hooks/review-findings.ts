@@ -1881,7 +1881,13 @@ export async function handleBashToolCall($: any, e: any, next: any): Promise<any
         // other with a state read before either one ran.
         const currentTriage = await getTriageProgressState($);
         if (currentTriage && (currentTriage.status === 'completed' || currentTriage.remaining === 0)) {
-          const isTriageFollowup = /\bgh\s+pr\s+(?:view|edit|close|comment|checkout)\b/i.test(command);
+          // A finished sweep stays on screen for the actions that belong to it:
+          // the last PR of a close group is closed first and labelled second,
+          // and that label write is still this sweep's. The vetted operation is
+          // in the list because the triage actions write labels through it.
+          const isTriageFollowup =
+            /\bgh\s+pr\s+(?:view|edit|close|comment|checkout)\b/i.test(command) ||
+            /\bvetted-op\b[\s\S]*\bpr-add-label\b/i.test(command);
           if (!isTriageFollowup) {
             await setTriageProgressState($, null);
           }

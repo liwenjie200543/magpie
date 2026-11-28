@@ -636,6 +636,14 @@ names.) A guard file is **import-free** — it defines:
   `ctx.mentions(text)`, `ctx.positional_after(token)`, `ctx.repo_flag()`,
   `ctx.run(args)`, `ctx.ready_label`.
 
+  `ctx.vetted_policy()` runs `policy_source.resolve` from
+  [`policy_source.py`](src/agent_guard/policy_source.py), a generated copy of
+  `tools/vetted-ops/src/vetted_ops/policy_source.py` — the very function
+  `cli.main` and `batch.load_policy` call — so the guard and the write it guards
+  cannot disagree about which policy, or which repository, they are acting on.
+  Edit the vetted-ops file; `tools/dev/sync-policy-source.py` (and its
+  pre-commit hook) carries it across.
+
 A guard file that fails to import is skipped (a broken contribution never breaks
 the shell). See `guards.d/no_verify_commit.py` for the template, and
 `skills/pr-management-triage/guards/` for real examples.

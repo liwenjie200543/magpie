@@ -51,10 +51,10 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve };
 }
 
-function vettedLabelCommand(pr: number): string {
+function vettedLabelCommand(pr: number, label = 'ready for maintainer review'): string {
   return (
     'uv run --project ~/.claude/magpie/vetted-ops vetted-op --caller pr-management-triage ' +
-    `pr-add-label ${pr} "ready for maintainer review"`
+    `pr-add-label ${pr} "${label}"`
   );
 }
 
@@ -827,6 +827,74 @@ describe('triage-progress-band mod', () => {
       const state = must(await getTriageProgressState(test$));
       assert.strictEqual(state.dispositions.closed, 0);
       assert.strictEqual(state.evaluated, 0);
+    });
+
+    test('a close and then the vetted label of the last PR stay one completed sweep', async () => {
+      const test$ = createMockEngine();
+      await setTriageProgressState(test$, {
+        skill: 'pr-triage',
+        total: 1,
+        evaluated: 0,
+        dispositions: { labeled: 0, nudged: 0, closed: 0, drafted: 0, approved: 0 },
+        remaining: 1,
+        processedPrs: [],
+        status: 'running',
+      });
+
+      // The last PR is closed first, which completes the sweep...
+      await handleBashToolCall(test$, { command: 'gh pr close 42 --repo o/r' }, () => ({
+        result: { exitCode: 0 },
+      }));
+      let state = must(await getTriageProgressState(test$));
+      assert.strictEqual(state.status, 'completed');
+      assert.strictEqual(state.dispositions.closed, 1);
+      assert.strictEqual(state.evaluated, 1);
+      assert.strictEqual(state.remaining, 0);
+
+      // ...and labelled through the vetted operation right after. The command
+      // carries the caller name `pr-management-triage`; that is an argument, not
+      // a new sweep, so the band keeps this sweep and counts the label on it.
+      await handleBashToolCall(
+        test$,
+        { command: vettedLabelCommand(42, 'closed because of multiple quality violations') },
+        () => ({ result: { exitCode: 0 } })
+      );
+      state = must(await getTriageProgressState(test$));
+      assert.strictEqual(state.status, 'completed');
+      assert.strictEqual(state.dispositions.closed, 1);
+      assert.strictEqual(state.dispositions.labeled, 1);
+      assert.strictEqual(state.evaluated, 1);
+      assert.strictEqual(state.remaining, 0);
+      assert.strictEqual(JSON.stringify(state.processedPrs), JSON.stringify([42]));
+    });
+
+    test('a refused label keeps the completed sweep exactly as it was', async () => {
+      const test$ = createMockEngine();
+      await setTriageProgressState(test$, {
+        skill: 'pr-triage',
+        total: 1,
+        evaluated: 0,
+        dispositions: { labeled: 0, nudged: 0, closed: 0, drafted: 0, approved: 0 },
+        remaining: 1,
+        processedPrs: [],
+        status: 'running',
+      });
+      await handleBashToolCall(test$, { command: 'gh pr close 42 --repo o/r' }, () => ({
+        result: { exitCode: 0 },
+      }));
+
+      // The policy refuses the value (exit 5): nothing was written, so the sweep
+      // stays completed with its one close and no label.
+      await handleBashToolCall(
+        test$,
+        { command: vettedLabelCommand(42, 'closed because of multiple quality violations') },
+        () => ({ result: { exitCode: 5, isError: true } })
+      );
+      const state = must(await getTriageProgressState(test$));
+      assert.strictEqual(state.status, 'completed');
+      assert.strictEqual(state.dispositions.closed, 1);
+      assert.strictEqual(state.dispositions.labeled, 0);
+      assert.strictEqual(state.evaluated, 1);
     });
 
     test('clears completed triage state when an unrelated command executes', async () => {
