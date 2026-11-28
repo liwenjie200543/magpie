@@ -592,23 +592,26 @@ BUNDLED_NO_VERIFY = REPO_ROOT / "tools/agent-guard/src/agent_guard/guards.d/no_v
 _MODULE_NAMES = itertools.count()
 
 
-def lay_out_user_scope(scripts: Path, *, resolver: bool = True) -> Path:
+def lay_out_user_scope(scripts: Path, *, resolver: bool = True, rules: bool = True) -> Path:
     """The user-scope layout the setup docs install, in a scratch ``scripts/``.
 
     The engine and the generated resolver are a pair from one framework version
     (`docs/setup/secure-agent-setup.md → Install (user-scope)`); ``guards.d``
     collects the bundled guard and every skill-owned one. ``resolver=False``
     lays out the *old* shape — an engine alone, which pre-#2438 installs have —
-    to pin the failure the pair exists to prevent.
+    to pin the failure the pair exists to prevent; ``rules=False`` lays out the
+    shape the sync-repo docs described before ``guards.d`` was tracked — the
+    pair without any rule directory, which discovers nothing.
     """
     scripts.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ENGINE_SOURCE, scripts / "agent-guard.py")
     if resolver:
         shutil.copyfile(GUARD_COPY, scripts / "policy_source.py")
-    guards_d = scripts / "guards.d"
-    guards_d.mkdir(exist_ok=True)
-    shutil.copyfile(BUNDLED_NO_VERIFY, guards_d / "no_verify_commit.py")
-    shutil.copyfile(PLUGIN_MARK_READY, guards_d / "mark_ready.py")
+    if rules:
+        guards_d = scripts / "guards.d"
+        guards_d.mkdir(exist_ok=True)
+        shutil.copyfile(BUNDLED_NO_VERIFY, guards_d / "no_verify_commit.py")
+        shutil.copyfile(PLUGIN_MARK_READY, guards_d / "mark_ready.py")
     return scripts
 
 
@@ -691,7 +694,27 @@ def test_an_old_user_scope_install_reports_the_missing_resolver(
     assert "install as a pair" in reason  # the refusal says how to repair it
 
 
-def test_the_sync_repo_entry_serves_the_pair_through_the_links(
+def link_sync_pair(store: Path, home: Path) -> Path:
+    """The fresh-host steps the sync docs give for the guard, and no more.
+
+    Exactly what "Setting up a fresh host" says: link the pair into
+    ``~/.claude/scripts``. Nothing else — ``guards.d`` is never linked; the
+    clone brought the tracked ``scripts/guards.d/`` beside the real engine,
+    which is where guard discovery looks. A helper that sneaks in extra
+    directories here would hide a doc that tracks too little.
+    """
+    scripts = home / ".claude" / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    for name in ("agent-guard.py", "policy_source.py"):
+        link = scripts / name
+        try:
+            link.symlink_to(store / name)
+        except OSError as exc:
+            pytest.skip(f"symlinks are not available on this account ({exc})")
+    return scripts
+
+
+def test_the_sync_repo_entry_serves_the_pair_and_the_rules_through_the_links(
     tmp_path, policy_reader_stand_in, monkeypatch
 ) -> None:
     """The dotfiles sync installs symlinks, and the engine runs through the link.
@@ -699,21 +722,21 @@ def test_the_sync_repo_entry_serves_the_pair_through_the_links(
     ``_load_policy_source`` looks beside the *running path* (``Path(__file__)``),
     not beside the link target, so both files must be linked into the same
     directory — the pair travels together through the sync, and launching via
-    either the link or the target finds the resolver.
+    either the link or the target finds the resolver. Guard discovery works the
+    other way round: it resolves the real path, so the tracked ``guards.d/``
+    beside the checkout's ``agent-guard.py`` is what loads — the store the docs
+    now list, rules included, and the mark-ready guard with them.
     """
-    store = tmp_path / ".claude-config" / "scripts"
-    lay_out_user_scope(store)
-    scripts = tmp_path / ".claude" / "scripts"
-    scripts.mkdir(parents=True)
-    for name in ("agent-guard.py", "policy_source.py"):
-        link = scripts / name
-        try:
-            link.symlink_to(store / name)
-        except OSError:
-            pytest.skip("symlinks are not available on this account (Windows baseline)")
+    store = lay_out_user_scope(tmp_path / ".claude-config" / "scripts")
+    scripts = link_sync_pair(store, tmp_path / "home")
     engine, resolver = standalone_engine(scripts, policy_reader_stand_in)
     assert resolver is not None
     assert Path(resolver.__file__).resolve() == (store / "policy_source.py").resolve()
+
+    # The rules are found beside the *real* path, not the link's parent.
+    discovered = {fn.__module__.rsplit("_agentguard_", 1)[-1] for fn, _t in engine.discover_guards()}
+    assert {"no_verify_commit", "mark_ready"} <= discovered
+    assert engine.guard_dirs()[-1].resolve() == (store / "guards.d").resolve()
 
     write_policy(tmp_path, "apache/up")
     calls: list[list[str]] = []
@@ -730,11 +753,15 @@ GH_STUB = """\
 # Test stub for the GitHub CLI. Answers the triage guard's two lookups; the
 # pending-run count arrives in $MAGPIE_STUB_PENDING_RUNS (default 0). Writes
 # nothing: it only answers reads, so the hook under test cannot touch GitHub.
+# When $MAGPIE_STUB_LOG is set, every invocation is appended there, one line
+# of space-joined arguments — how the subprocess tests assert which upstream
+# was asked and that the checkout's own repository never was.
 case "$1" in
   pr) echo "deadbeefcafebabe1234" ;;
   api) echo "${MAGPIE_STUB_PENDING_RUNS:-0}" ;;
   *) exit 1 ;;
 esac
+[ -n "${MAGPIE_STUB_LOG:-}" ] && printf '%s\\n' "$*" >> "$MAGPIE_STUB_LOG"
 """
 
 
@@ -744,13 +771,15 @@ def hook_event(command: str, cwd: Path) -> str:
 
 
 def run_hook(
-    script: Path, command: str, cwd: Path, stub_dir: Path, home: Path, pending: str
+    script: Path, command: str, cwd: Path, stub_dir: Path, home: Path, pending: str, log: Path | None = None
 ) -> subprocess.CompletedProcess:
     """Run the installed script's no-argument entry on a ``PreToolUse`` event."""
     env = dict(os.environ)
     for leaked in ("MAGPIE_ALLOW_MARK_READY", "MAGPIE_GUARD_OFF", "MAGPIE_GUARD_DIRS"):
         env.pop(leaked, None)
     env["MAGPIE_STUB_PENDING_RUNS"] = pending
+    if log is not None:
+        env["MAGPIE_STUB_LOG"] = str(log)
     env["HOME"] = str(home)
     env["PATH"] = f"{stub_dir}{os.pathsep}{env.get('PATH', '')}"
     return subprocess.run(
@@ -895,3 +924,120 @@ def test_reinstalling_the_pair_repairs_an_old_install(tmp_path) -> None:
     reason = output["permissionDecisionReason"]
     assert "awaiting approval" in reason and "apache/up" in reason
     assert "missing beside agent-guard" not in reason
+
+
+# --- the sync-repo fresh host, as the docs' steps actually build it -----------
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs real symlinks and a POSIX shell for the gh stub")
+def test_the_sync_repo_hook_denies_the_label_write_until_approved(tmp_path) -> None:
+    """The full fresh-host path the sync docs describe, through a real hook run.
+
+    The store carries exactly the artifacts the docs now track — the pair and
+    the rule directory; the fresh host performs exactly the documented steps —
+    link the pair, nothing else. The linked engine discovers the mark-ready
+    guard beside its real path, asks the policy's upstream about the head, and
+    refuses the write while runs await approval; the checkout's own repository
+    is never consulted.
+    """
+    store = lay_out_user_scope(tmp_path / ".claude-config" / "scripts")
+    scripts = link_sync_pair(store, tmp_path / "home")
+    stub_dir = gh_stub_dir(tmp_path)
+    checkout = tmp_path / "checkout"
+    write_policy(checkout, "apache/up")
+    log = tmp_path / "gh-calls.log"
+
+    result = run_hook(
+        scripts / "agent-guard.py",
+        installed_command(),
+        checkout,
+        stub_dir,
+        tmp_path / "home",
+        pending="2",
+        log=log,
+    )
+    assert result.returncode == 0, result.stderr
+    decision = decision_of(result)
+    assert decision is not None, "a pending head must be refused through the links"
+    output = decision["hookSpecificOutput"]
+    assert isinstance(output, dict)
+    assert output["permissionDecision"] == "deny"
+    reason = output["permissionDecisionReason"]
+    assert "awaiting approval" in reason and "apache/up" in reason
+
+    # The mark-ready guard actually ran: the policy's upstream was asked, the
+    # checkout's default repository was not.
+    asked = log.read_text().splitlines()
+    assert any(line.startswith("pr view") and "--repo apache/up" in line for line in asked)
+    assert not any(line.startswith("repo view") for line in asked)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs real symlinks and a POSIX shell for the gh stub")
+def test_the_sync_repo_hook_allows_a_clean_head(tmp_path) -> None:
+    store = lay_out_user_scope(tmp_path / ".claude-config" / "scripts")
+    scripts = link_sync_pair(store, tmp_path / "home")
+    stub_dir = gh_stub_dir(tmp_path)
+    checkout = tmp_path / "checkout"
+    write_policy(checkout, "apache/up")
+
+    result = run_hook(
+        scripts / "agent-guard.py",
+        installed_command(),
+        checkout,
+        stub_dir,
+        tmp_path / "home",
+        pending="0",
+    )
+    assert result.returncode == 0, result.stderr
+    assert decision_of(result) is None, "a clean head must pass through without a decision"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs real symlinks and a POSIX shell for the gh stub")
+def test_a_sync_repo_that_tracked_only_the_pair_intercepts_nothing(tmp_path) -> None:
+    """The shape the sync-repo docs described before ``guards.d`` was tracked.
+
+    A store with the pair and no rule directory, fresh-hosted per the old
+    steps: the linked engine loads its resolver but discovers no guard
+    anywhere, and the hook decides nothing — the write would pass through
+    silently. This is the regression the tracked ``guards.d`` exists to
+    prevent: discovery failing to find a rule directory is not an error, so
+    nothing names it; only the docs listing the directory (and the update
+    skill flagging its absence as drift) repairs it. Bringing the rules into
+    the checkout — what the update does — restores the real verdict on the
+    same wiring, with no relinking.
+    """
+    store = lay_out_user_scope(tmp_path / ".claude-config" / "scripts", rules=False)
+    scripts = link_sync_pair(store, tmp_path / "home")
+    stub_dir = gh_stub_dir(tmp_path)
+    checkout = tmp_path / "checkout"
+    write_policy(checkout, "apache/up")
+
+    def run(pending: str) -> dict[str, object] | None:
+        return decision_of(
+            run_hook(
+                scripts / "agent-guard.py",
+                installed_command(),
+                checkout,
+                stub_dir,
+                tmp_path / "home",
+                pending=pending,
+            )
+        )
+
+    # Before: no guard, no decision — a pending head passes through.
+    assert run("2") is None
+
+    # The update the docs now describe: the checkout gains the tracked guards.d.
+    guards_d = store / "guards.d"
+    guards_d.mkdir()
+    shutil.copyfile(BUNDLED_NO_VERIFY, guards_d / "no_verify_commit.py")
+    shutil.copyfile(PLUGIN_MARK_READY, guards_d / "mark_ready.py")
+
+    # After: the mark-ready guard's own answer, same wiring, nothing relinked.
+    after = run("2")
+    assert after is not None
+    output = after["hookSpecificOutput"]
+    assert isinstance(output, dict)
+    assert output["permissionDecision"] == "deny"
+    reason = output["permissionDecisionReason"]
+    assert "awaiting approval" in reason and "apache/up" in reason

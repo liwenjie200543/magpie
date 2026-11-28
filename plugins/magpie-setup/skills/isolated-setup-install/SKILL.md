@@ -194,6 +194,17 @@ Before walking any install step, confirm with the user:
    sides, because the engine loads the resolver from beside the
    running (linked) path — a link to the engine without its resolver
    beside the link fails closed.
+   **Track and update the target-side `guards.d/` too.** Guard
+   discovery resolves the engine's real path and reads
+   `guards.d/` beside the repo checkout's `agent-guard.py`, so the
+   sync repo must track `scripts/guards.d/` — populated from the
+   framework's bundled `guards.d/*.py` and every skill-owned
+   `skills/*/guards/*.py` (including `mark_ready.py`) — and the
+   skill must install or refresh it in the checkout when it
+   installs or upgrades the pair. A `guards.d/` placed only under
+   `~/.claude/scripts/` is never read through the linked entry; a
+   repo that tracks only the pair leaves every fresh host's
+   discovery empty and the hook decides nothing.
    **Except `container-gateway-hook.sh`**, which is always a plain
    copy owned by the user: the managed-settings dispatcher that runs
    it refuses a symlink, whose target could be swapped after the

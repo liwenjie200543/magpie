@@ -73,6 +73,14 @@ resolver, or one that differs from the guard's copy of the same
 framework version, is drift like any other: the engine then fails
 every vetted label write closed naming the missing or mismatched
 file, and the re-install path below restores both files together.
+On a **sync-repo** wiring the directory discovery actually reads is
+the checkout's `~/.claude-config/scripts/guards.d/` — diff that one
+(and the checkout's `agent-guard.py` / `policy_source.py`), and flag
+a checkout that carries only the pair without `guards.d/` as drift,
+since a fresh host cloning it discovers no guards at all. A
+`guards.d/` left under `~/.claude/scripts/` on that wiring is inert:
+the linked entry resolves the engine's real path, so it is never
+consulted.
 
 ## Rename migration: `claude-iso.sh` to `agent-iso.sh`
 
