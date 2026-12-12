@@ -217,8 +217,18 @@ adopter-facing page.
   JSON, PR and release management, contributor metrics, the privacy gate,
   setup's permission audit, the Maildir drafting backend and
   `maven-artifact-verify` (#2099)), so a marketplace install needs no framework
-  checkout; `agent-isolation`, `sandbox-lint` and `skill-and-tool-validator`
+  checkout; `sandbox-lint` and `skill-and-tool-validator`
   are not shipped and need a checkout or snapshot (#2099); the name is historical.
+  Of `agent-isolation` it ships only the user-scope setup scripts: every
+  source under *Plain content diffs* in
+  `isolated-setup-update/script-inventory.md`, the `container-gateway`
+  package the gateway hook runs, `verified-copy.sh` and
+  `shipped-hashes.json`, at their `tools/` paths and reachable at
+  `~/.claude/magpie/security-tools/agent-isolation/<file>`, so a
+  marketplace install has a read-only source for the copies (#2727, #2728, #2731).
+  `check-family-plugins.py` keeps them in sync, its prek hook runs when one
+  of those sources changes, and a test fails when an inventoried source is
+  not shipped.
   It also carries every skill's `scripts/` files, Markdown excepted, at their
   `plugins/magpie-<family>/skills/<alias>/scripts/` paths, because a skill
   runs its scripts as `<framework>/plugins/…/scripts/<file>` rather than from
@@ -240,6 +250,15 @@ adopter-facing page.
   wanted target and retries a few times before reporting an error
   (#2494; `tools/security-management/tests/test_framework_link_hook.py`
   starts eight hooks at once).
+  It writes only through directories that are real directories owned by the
+  user (or absent), each of them and every parent below `$HOME`, and checks
+  that again right after each `mkdir -p` and right before each `ln` and `mv`;
+  otherwise it leaves the path untouched and reports it on stderr and as a
+  `systemMessage`, naming the directory that failed. A symbolic link on the
+  way is accepted only when its exact path is listed in
+  `MAGPIE_TRUSTED_SYMLINK_DIRS` and it leads to a directory the user owns,
+  and never at or under `~/.claude`: project settings can set the variable
+  as well, and the stable link there is what runs outside the sandbox.
   The plugin also ships `organizations/*/organization.md`, which the hook
   copies into that tree, and `release_config` looks for organization manifests
   under `~/.cache/apache-magpie/framework/current` too, so a project
@@ -257,7 +276,7 @@ adopter-facing page.
   agent_guard` and, when the launcher is not on `PATH`, blocks with exit 2 and
   prints `uv python install 3.14` and the install command (#2488);
   `magpie-agent-guard` and `magpie-vetted-ops` each carry
-  `bin/magpie-python`, a copy of `plugins/magpie-setup/bin/magpie-python`, for
+  `launcher/magpie-python`, a copy of `plugins/magpie-setup/launcher/magpie-python`, for
   that message to name (vetted-ops' session hook also runs through it);
   `check-family-plugins.py` generates the guard's command and requires the
   guard plugin's copy to resolve.

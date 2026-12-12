@@ -32,6 +32,9 @@ Group them by category:
   **If the milestone does not yet exist**, or **when a sync pass closes a tracker** (the Step 15 terminal transition — cve.org reports PUBLISHED),
   read [`milestone-create-close.md`](milestone-create-close.md) before proposing the create or close item.
 
+  **When the sync sets the milestone** of a release that has a plan in the release-plan store, also propose adding the tracker to that plan as its own numbered item;
+  the helper, the confirmed write and the no-plan note are in [`release-plan-lookup.md`](release-plan-lookup.md).
+
 - **Assignees** — when a fix PR exists in `<upstream>` (found in Step 1b or named in the *"PR with the fix"* body field)
   **and the PR author is a member of the project security team**, **propose setting the tracking issue's assignee to that PR author**,
   the natural owner for the rest of the process.
@@ -221,7 +224,8 @@ Group them by category:
   4. On subsequent sync runs, check whether the CVE record on `<cve-tool-url>/cve5/<CVE-ID>` has moved to PUBLISHED;
      when it has, propose closing the issue (do not update labels).
      This is the only place sync proposes closing an advisory-flow issue;
-     earlier closes are only for closing dispositions (`invalid` / `duplicate` / `wontfix`) at Steps 5–6.
+     earlier closes are only for closing dispositions (`invalid` / `duplicate` / `wontfix`) at Steps 5–6,
+     and the landed close of an open `defense-in-depth` tracker, which sync proposes as `security-issue-invalidate <N> as defense-in-depth close` once its hardening PR merged ([`defense-in-depth.md`](defense-in-depth.md)).
 
   The two-field split: [`AGENTS.md` § *CVE references must never point at non-public mailing-list threads*](../../../../AGENTS.md#cve-references-must-never-point-at-non-public-mailing-list-threads).
 

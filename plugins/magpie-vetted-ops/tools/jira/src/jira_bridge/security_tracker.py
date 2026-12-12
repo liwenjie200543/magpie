@@ -38,7 +38,7 @@ from jira_bridge.tracker_client import (
 _KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-\d+$")
 _RAW = object()  # an operation that already wrote its own (non-JSON) output
 _VIEW_FIELDS = "summary,status,resolution,labels,assignee,fixVersions,reporter,created,updated,description,security"
-_LIST_FIELDS = "summary,status,resolution,labels,updated"
+_LIST_FIELDS = "summary,status,resolution,labels,updated,fixVersions"
 _LABEL_SCAN_CAP = 5000
 _RESOLUTIONS = {"completed": "Fixed", "not-planned": "Won't Fix"}
 
@@ -220,6 +220,8 @@ def op_list(client: JiraClient, cfg: Config, args: argparse.Namespace) -> Any:
     elif args.state == "closed":
         clauses.append("(resolution is not EMPTY OR statusCategory = Done)")
     clauses.extend(f"labels = {jql_quote(label)}" for label in args.label or [])
+    if args.fix_version:
+        clauses.append(f"fixVersion = {jql_quote(args.fix_version)}")
     if args.restricted:
         if not cfg.security_level:
             raise UsageError("--restricted needs a configured security level")
@@ -235,6 +237,7 @@ def op_list(client: JiraClient, cfg: Config, args: argparse.Namespace) -> Any:
             "title": (issue.get("fields") or {}).get("summary") or "",
             "state": _state(issue.get("fields") or {}),
             "labels": list((issue.get("fields") or {}).get("labels") or []),
+            "fix_versions": [v.get("name") for v in (issue.get("fields") or {}).get("fixVersions") or []],
             "updated": (issue.get("fields") or {}).get("updated"),
             "url": client.browse_url(str(issue.get("key"))),
         }
@@ -392,6 +395,23 @@ def op_comment(client: JiraClient, cfg: Config, args: argparse.Namespace) -> Any
         result["author"] = args.author
         result["author_ignored"] = True
     return result
+
+
+def op_link(client: JiraClient, cfg: Config, args: argparse.Namespace) -> Any:
+    key = expand_id(args.id, cfg.project)
+    if not args.link_url.startswith("https://"):
+        raise UsageError(f"link url must be https: {args.link_url!r}")
+    guarded_issue(client, key, level=cfg.security_level)
+    # globalId makes the call an upsert: re-adding the same URL updates the link.
+    client.call(
+        "POST",
+        f"/rest/api/2/issue/{key}/remotelink",
+        payload={
+            "globalId": f"url={args.link_url}",
+            "object": {"url": args.link_url, "title": args.link_title},
+        },
+    )
+    return {"id": key, "url": args.link_url, "title": args.link_title}
 
 
 def _transitions(client: JiraClient, key: str) -> list[dict[str, Any]]:
@@ -795,6 +815,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--state", choices=["open", "closed", "all"], default="open")
     p.add_argument("--label", action="append")
     p.add_argument("--search")
+    p.add_argument("--fix-version")
     p.add_argument("--restricted", action="store_true", help="only issues at the configured security level")
     p.add_argument("--limit", type=int, default=30)
 
@@ -835,6 +856,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("id")
     p.add_argument("--body-file", required=True)
     p.add_argument("--author")
+
+    p = add("link", op_link, "Add a web link (remote link) to a tracker.")
+    p.add_argument("id")
+    p.add_argument("--link-url", required=True)
+    p.add_argument("--link-title", required=True)
 
     p = add("close", op_close, "Close via a transition to a done status.")
     p.add_argument("id")

@@ -43,7 +43,7 @@ from typing import cast
 from . import cve_tool, procedures
 from .procedures import Plan
 from .safe_read import TamperedPath, read_regular_file, symlink_free
-from .wiki_plan import REPORT_NAME, WikiPlan
+from .wiki_plan import REPORT_NAME, WikiPlan, is_plan_name
 
 # --------------------------------------------------------------------------
 # Parameter types
@@ -94,6 +94,9 @@ _VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]{0,100}$")
 
 #: A full or short git commit hash.
 _COMMIT_HASH = re.compile(r"^[0-9a-f]{7,64}$")
+
+#: A mailing-list archive thread id (lists.apache.org).
+_MAIL_THREAD = re.compile(r"^[a-z0-9]{32}$")
 
 #: A strict CVE identifier.
 _CVE_ID = re.compile(r"^CVE-[0-9]{4}-[0-9]{4,}$")
@@ -214,6 +217,16 @@ def report_name(value: str) -> str:
     return _check(REPORT_NAME, value, "report name (a slug of [a-z0-9-], 1 to 80 characters)")
 
 
+def plan_name(value: str) -> str:
+    """A release-plan name: a version or provider wave (`wiki_plan.is_plan_name`)."""
+    if not is_plan_name(value):
+        raise ParamError(
+            "invalid release plan name (lowercase letters, digits, '.' and '-', starting and ending "
+            f"with a letter or digit, no '..', 1 to 80 characters): {value!r}"
+        )
+    return value
+
+
 def team(value: str) -> str:
     """
     Validate a team *slug*. Only the slug: the organisation is supplied by the
@@ -223,6 +236,10 @@ def team(value: str) -> str:
     if "/" in value:
         raise ParamError(f"team must be a slug without its organisation (that comes from policy): {value!r}")
     return _check(_TEAM, value, "team slug")
+
+
+def mail_thread(value: str) -> str:
+    return _check(_MAIL_THREAD, value, "mail thread id")
 
 
 def title(value: str) -> str:
@@ -1696,6 +1713,32 @@ _register(
         summary="Attach a workspace file to a non-GitHub tracker issue under a plain name.",
         body_files=("file",),
         build=_not_on_github("issue-attach", "use generate-cve-json --attach"),
+    )
+)
+
+_register(
+    Op(
+        name="issue-add-link",
+        params=("number", "thread", "title"),
+        backend="tracker-cli",
+        writes=True,
+        summary="Add a web link to a mailing-list thread on lists.apache.org to a tracker issue (Jira only).",
+        build=_not_on_github(
+            "issue-add-link", "GitHub issues have no web-link field; mention the URL in a comment"
+        ),
+    )
+)
+
+_register(
+    Op(
+        name="issue-list-fix-version",
+        params=("state", "milestone"),
+        backend="tracker-cli",
+        summary="List tracker issues in a given state that carry one configured fix version (Jira only).",
+        enums={"state": "issue_states", "milestone": "milestones"},
+        build=_not_on_github(
+            "issue-list-fix-version", "GitHub issues have one milestone; use issue-list and filter"
+        ),
     )
 )
 

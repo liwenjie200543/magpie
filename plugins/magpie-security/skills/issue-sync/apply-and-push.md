@@ -83,11 +83,12 @@ Use:
   and deletes the legacy comment only after the append succeeded.
 - **Release-manager hand-off and publication-ready notification comments:** apply them per
   [`release-manager-comments.md` § *Step 4*](release-manager-comments.md#step-4--apply-the-release-manager-comments).
+- **Release-plan item** ("add #N to release plan `<plan>`"): apply it per [`release-plan-lookup.md` § *Adding the tracker to the plan*](release-plan-lookup.md#adding-the-tracker-to-the-plan): read the plan again, and write only what the fresh read gives.
 - **Team nudge comment:** write the body (first line `<!-- apache-magpie: team-nudge v1 -->`, then the one-line question, the link to the question comment and the `@`-mentions, minus `do_not_ping`) to a temp file and POST it:
   `gh issue comment <N> --repo <tracker> --body-file <tmpfile>`.
   Never PATCH an earlier nudge; a new question gets a new nudge. Add a one-line rollup entry linking the posted comment.
 - **Advisory close-out items:** when the confirmed items include the *Advisory archived on `<users-list>`* combined apply
-  (the wrap-up comment, the `review-ready → public` state transition, the short-summary extraction) or an advisory-records update,
+  (the wrap-up comment, the record left at `publish-ready` and never moved to `public`, the short-summary extraction) or an advisory-records update,
   read [`advisory-closeout-apply.md`](advisory-closeout-apply.md) and apply those items from it.
 - **Close / reopen:** `uv run --project ~/.claude/magpie/vetted-ops vetted-op --caller security-issue-sync issue-close <N> completed`
   (or `"not planned"`; the reason must be one of the policy's `close_reasons`).

@@ -171,6 +171,20 @@ def test_list_restricted_jql(run: Run, fake: FakeJira) -> None:
     )
 
 
+def test_list_fix_version_jql(run: Run, fake: FakeJira) -> None:
+    fake.on(
+        "GET",
+        "/rest/api/2/search",
+        (200, {"issues": [issue("FOOSEC-4", fixVersions=[{"name": "9.11"}, {"name": "10.1"}])], "total": 1}),
+    )
+    result = run("list", "--state", "all", "--fix-version", "9.11", "--restricted")
+    assert result.code == 0
+    assert fake.calls[0].query["jql"] == (
+        'project = "FOOSEC" AND fixVersion = "9.11" AND level = "Security Team" ORDER BY updated DESC'
+    )
+    assert result.json()[0]["fix_versions"] == ["9.11", "10.1"]
+
+
 def test_list_jql(run: Run, fake: FakeJira) -> None:
     fake.on(
         "GET",
@@ -203,6 +217,7 @@ def test_list_jql(run: Run, fake: FakeJira) -> None:
             "title": "Path traversal",
             "state": "closed",
             "labels": ["needs-triage"],
+            "fix_versions": [],
             "updated": "2026-10-02T10:00:00.000+0000",
             "url": f"{BASE}/browse/FOOSEC-3",
         }
@@ -497,6 +512,24 @@ def test_comment(run: Run, fake: FakeJira, tmp_path: Path) -> None:
         "author_ignored": True,
     }
     assert fake.writes()[0].json() == {"body": "Hello"}
+
+
+def test_link(run: Run, fake: FakeJira) -> None:
+    fake.on("GET", ISSUE, (200, issue()))
+    fake.on("POST", f"{ISSUE}/remotelink", (201, {"id": 1}))
+    url = "https://lists.apache.org/thread/abc"
+    result = run("link", "12", "--link-url", url, "--link-title", "PMC thread")
+    assert result.json() == {"id": "FOOSEC-12", "url": url, "title": "PMC thread"}
+    assert fake.writes()[0].json() == {
+        "globalId": f"url={url}",
+        "object": {"url": url, "title": "PMC thread"},
+    }
+
+
+def test_link_must_be_https(run: Run, fake: FakeJira) -> None:
+    result = run("link", "12", "--link-url", "http://example.org/x", "--link-title", "t")
+    assert result.code == 2
+    assert not fake.calls
 
 
 # -- close / reopen ----------------------------------------------------------

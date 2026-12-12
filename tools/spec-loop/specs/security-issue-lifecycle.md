@@ -303,6 +303,26 @@ publication, with a human gate and an audit-log entry at every step.
   the push is a recap blocker that posts nothing about the hand-off that run.
   The stage-specific Step 2b bullets live in `release-manager-comments.md`
   and `post-advisory-records.md`, read when `signals-to-actions.md` says so.
+  When `release_plans.backend` is `github-wiki`, the release-manager lookup
+  of Step 2c reads the release-plan store (`vetted-op-read release-plan-get`)
+  as its second source, after `release-trains.md` and before the project
+  wiki and the `[RESULT][VOTE]` thread, and the same lookup gives a provider
+  wave milestone its cut date and release manager (`release-plan-lookup.md`);
+  unset, the lookup is unchanged. A refusal "no release plan" falls through to the
+  next source, any other refusal is surfaced in the recap, and a value the
+  plan lacks is never guessed. When the sync sets a milestone for a release
+  that has a plan, `issue-sync release-plan-add` builds the plan block with
+  the tracker added (sorted, deduplicated, or `changed: false` when it is
+  listed) and the run proposes it as one numbered "add the tracker to the
+  plan" item; the write is a `release-plan-put` only after the user confirms
+  that item, and it first re-reads the plan (`release-plan-get`) and re-runs
+  `release-plan-add` on the fresh fields, writing only the fresh block. When
+  the fresh read says the tracker is listed (`changed: false`) or finds no
+  plan, or the helper refuses, nothing is written and the recap says why;
+  several confirmed plan items are applied one at a time, each after its own
+  fresh read. With no plan the run writes nothing and leaves one recap note
+  pointing at `prepare plan`, which alone creates plans; the sync never
+  creates a plan.
   The conditional Step 1 sub-steps live in `cve-record-comments.md` (1e),
   `closed-tracker-check.md` (1g) and `release-vote-detection.md` (1h), read
   when `gather.md` says so.
@@ -379,6 +399,10 @@ publication, with a human gate and an audit-log entry at every step.
   the sandbox, so a caller-supplied `credentials_path` must be a `.json`
   file directly in `~/.config/apache-magpie/` or in the directory of
   `$GMAIL_OAUTH_CREDENTIALS`, reached through no symlink (#1795).
+  `setup` Step 9d registers it from the installed plugin
+  (`uvx --from "$HOME/.claude/magpie/security-tools/gmail/oauth-draft[mcp]" oauth-draft-mcp`),
+  never from the materialised copy under `~/.cache/apache-magpie/framework/`,
+  and `isolated-setup-update` reports a registration that still names that copy.
 - `tools/asf-security-dash` (`magpie-asf-security-dash`, `**Organization:**
   ASF`) — the read-only bridge to `dash.security.apache.org` behind
   `security-issue-sync`'s dashboard mode (#1780; see
@@ -651,6 +675,24 @@ publication, with a human gate and an audit-log entry at every step.
   Bcc so the governance body sees what reporters are told.
   The private list is dropped from To and Cc, and a `security_list` naming it counts as no dedicated list
   (the CC falls back to the foundation address, with a warning, while list reads still use it).
+  `security-issue-import`'s non-import and reject-without-tracker replies (canned replies, fix-already-public) are addressed like its Step 7 receipt:
+  `security_cc` in Cc, `security_bcc` in Bcc, never the private list in To or Cc,
+  and on a backend that takes no Bcc (`maildir`) the proposal names the Bcc for the human to add (#2733).
+- **PonyMail searches use the configured security list (#2736, #2743).**
+  `security-issue-import` (the Step 1 paired check and the Step 2b prior-rejection search)
+  and `security-issue-sync` (the gather search and the CVE-record notification search)
+  call `search_list` with the configured `<security-list>` split at the `@` into `list` and `domain`,
+  never a hard-coded `security` on the project domain, so a `private@` fallback or a list on a dedicated subdomain is searched where it lives.
+  With `security_list` unset or a placeholder the archive search is skipped (import says so in its Step 5 proposal; sync uses Gmail),
+  never run against a guessed list.
+- **Sync closes a run that recorded decisions with a model-update offer (#2738).**
+  When a `security-issue-sync` run applied or recorded a VALID, DEFENSE-IN-DEPTH, INVALID, INFO-ONLY or duplicate disposition,
+  the recap ends by offering `security-model-update` over the decisions since the model's last revision date
+  (`issue-sync/model-update-offer.md`): `<sm> render-recap` adds it for a single tracker given `decisions`,
+  and the new `<sm> model-update-offer` prints it for the bulk-mode recap.
+  VALID trackers not yet `announced` are listed as waiting, since `security-model-update` uses a VALID decision only in its regression check, after the announcement.
+  The offer never runs anything; a decline withholds it for the rest of the session,
+  and `security_issue_sync.suggest_model_update: false` in `user.md` turns it off.
 - **Reporter drafts thread by `Message-ID` when there is no Gmail thread (#2408).**
   A report seen only in the PonyMail archive has no Gmail `threadId`; the tracker's mailing-thread field
   keeps its ``Root Message-ID:`` line, and `shared.drafting` then anchors an `oauth_curl` draft by
@@ -713,6 +755,22 @@ publication, with a human gate and an audit-log entry at every step.
   `defense-in-depth` close ends on *file the public hardening PR*. The close
   state stays `not planned`. Triage's recap routes DEFENSE-IN-DEPTH and
   INFO-ONLY to `security-issue-invalidate <N> as <reason>`.
+- **A defense-in-depth tracker stays open until its hardening lands.**
+  `defense-in-depth` takes a mode, `as defense-in-depth fix` or `… close`;
+  a plain one, and `invalidate proposed`, take
+  `invalidate.defense_in_depth_default` (`fix` when unset). `fix` adds
+  `defense-in-depth` (never `wontfix`), removes only `needs triage`, neither
+  closes nor archives, and records *Defense-in-depth: hardening in progress
+  (no CVE)* with next step `security-issue-fix <N>`. `close` is the
+  `not planned` close, except on a tracker with `pr merged` and a recorded
+  fix PR: that *landed* close names the PR, keeps `pr merged`, adds no
+  `wontfix` and closes as `completed`. `issue-fix tracker-plan` drops every
+  CVE step on such a tracker and makes the milestone optional;
+  `issue-sync hardening` proposes `pr created` / `pr merged` without the
+  six-field CVE check, never a CVE, release or release-manager step, and the
+  landed close after the merge; the bulk state summary lists open ones
+  under *Hardening in progress*, and the bulk buckets never count them
+  CVE-affecting.
 - **Zero-day issue-sync settings hold.** An explicit `0` for
   `grace_period_days` or `timeout_days` is honoured; only a missing value
   takes the default, and a non-positive `window_days` stays at 90 (#1911).
@@ -983,12 +1041,13 @@ publication, with a human gate and an audit-log entry at every step.
   `Generated-by: <agent name and version>` (`--agent`); one is required.
   `--backfill DIR` proposes one change, and one pull request, adding every
   published record in `DIR` that the site does not hold yet (`cve-json-file`).
-- **The CVE record is published only after the advisory ships (#1795).**
-  Sync's `REVIEW → PUBLIC` move through `vulnogram-api-record-publish`
-  runs only in the *advisory archived* combined apply, and the CLI refuses
-  (exit `4`) a record with no `references[]` entry tagged
-  `vendor-advisory`, so the CVE JSON is re-pushed with the archived URL
-  first ([CVE tooling](cve-tooling.md)).
+- **Sync never moves a CVE record to `PUBLIC` (#1795).**
+  The *advisory archived* combined apply re-pushes the regenerated record
+  at `READY`, with the archived URL as a `vendor-advisory` reference, and
+  stops: the CVE tool administrators' `READY → PUBLIC` move is the
+  `cve.org` submission. Both write paths refuse a move into `PUBLIC`
+  unless `cve.org` already has the record `PUBLISHED`
+  ([CVE tooling](cve-tooling.md)).
   The converse holds too: a re-push never walks a record already `PUBLIC`
   back to `REVIEW` / `READY`. A reviewer may publish by hand before the
   tracker carries the public advisory URL, so sync's push step reads the

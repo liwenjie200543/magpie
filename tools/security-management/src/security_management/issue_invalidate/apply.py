@@ -24,12 +24,22 @@ remove `needs triage`, the scope label and `pr created` / `pr merged` when set;
 keeps whichever scope label is set, `pr` keeps `pr created` / `pr merged`, and
 any other entry is a literal label name. `needs triage` is never kept.
 
+A `defense-in-depth` request has an `outcome` (`reasons.outcome`): `close`
+as above; `fix`, which adds the reason's labels without `wontfix`, removes
+only `needs triage` (and a stray `wontfix`), and leaves the tracker open and
+on the board; `landed` (mode `close` on a tracker with `pr merged` and a
+recorded `fix_pr`), which adds the labels without `wontfix`, keeps
+`pr merged`, and closes as `completed`.
+
 The board read and the `archiveProjectV2Item` mutation are written as query files and run with
 `-F query=@<file>` (never `deleteProjectV2Item`). The apply plan is the 6a-6f
 order for one tracker: rollup first (its URL feeds the closing comment),
-then comment, labels, close as `not planned`, archive, and the draft-id amend.
+then comment, labels, close as `not planned` (`completed` when landed),
+archive, and the draft-id amend; a `fix` outcome skips the close and the
+archive.
 """
 
+import posixpath
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -89,13 +99,58 @@ def labels(data: Mapping[str, Any]) -> dict[str, Any]:
     scopes = [str(s) for s in data.get("scope_labels") or []]
     needs_triage = str(data.get("needs_triage_label") or "needs triage")
     reason = reasons.normalise(data.get("reason"))
+    did_mode = reasons.mode(reason, data.get("did_mode"), data.get("defense_in_depth_default"))
+    result = reasons.outcome(reason, did_mode, current, data.get("fix_pr"))
     add = reasons.labels_for(reason, data.get("reason_labels"))
     kept, warnings = _kept(data.get("keep_labels"), scopes, needs_triage)
+    if result != reasons.CLOSE:
+        add = [lbl for lbl in add if lbl != reasons.WONTFIX]
+        if not add:
+            raise ValueError(
+                f"invalidate.reason_labels.{reason} names only `{reasons.WONTFIX}`: "
+                "a defense-in-depth tracker kept open or landed needs another label"
+            )
     remove = [lbl for lbl in current if lbl == needs_triage]
+    if result == reasons.FIX:
+        kept |= set(scopes) | set(PR_LABELS)
+    elif result == reasons.LANDED:
+        kept.add(reasons.PR_MERGED)
+    if result != reasons.CLOSE:
+        remove += [lbl for lbl in current if lbl == reasons.WONTFIX and lbl not in add]
     remove += [lbl for lbl in current if lbl in scopes and lbl not in kept and lbl not in add]
     remove += [lbl for lbl in current if lbl in PR_LABELS and lbl not in kept and lbl not in add]
+    if (
+        reason == reasons.DEFENSE_IN_DEPTH
+        and result == reasons.CLOSE
+        and reasons.PR_MERGED in current
+        and not str(data.get("fix_pr") or "").strip()
+    ):
+        warnings.append(
+            "`pr merged` is set but no fix PR is recorded: this closes as `not planned`; "
+            "record the PR (security-issue-sync) for the landed close"
+        )
+    if (
+        reason == reasons.DEFENSE_IN_DEPTH
+        and result == reasons.CLOSE
+        and reasons.PR_MERGED not in current
+        and str(data.get("fix_pr") or "").strip()
+    ):
+        warnings.append(
+            f"a fix PR is recorded ({str(data['fix_pr']).strip()}) but `pr merged` is not set: this closes as "
+            "`not planned` with `wontfix`; if that PR has merged, sync the tracker (security-issue-sync) or "
+            "add `pr merged` first for the landed close (`completed`)"
+        )
     out: dict[str, Any] = {
         "reason": reason,
+        "did_mode": did_mode,
+        "outcome": result,
+        "closes": result != reasons.FIX,
+        "close_reason": None
+        if result == reasons.FIX
+        else "completed"
+        if result == reasons.LANDED
+        else "not planned",
+        "archive": result != reasons.FIX,
         "labels_to_add": add,
         "labels_to_remove": remove,
         "security_issue_stays": True,
@@ -156,11 +211,21 @@ def plan(data: Mapping[str, Any]) -> dict[str, Any]:
     tracker = str(data["tracker"])
     number = int(data["number"])
     scratch = str(data["scratch"]).rstrip("/")
-    rollup_file = f"{scratch}/invalidate-{number}-rollup.md"
+    # rollup-append reads its body file only from the vetted-ops workspace,
+    # by an absolute path, so the rollup body goes there and not to scratch.
+    workspace = str(data.get("workspace") or "").strip()
+    if not workspace.startswith("/"):
+        return {
+            "ok": False,
+            "refused": "workspace is empty or relative: pass the policy's vetted-ops workspace",
+        }
+    workspace = posixpath.normpath(workspace)
+    rollup_file = f"{workspace}/invalidate-{number}-rollup.md"
     close_file = f"{scratch}/invalidate-{number}-close.md"
     label_plan = labels({**data, "tracker": tracker, "number": number})
-    action = dq(reasons.action_label(label_plan["reason"]))
-    steps: Sequence[dict[str, Any]] = [
+    result = label_plan["outcome"]
+    action = dq(reasons.action_label(label_plan["reason"], result))
+    steps: list[dict[str, Any]] = [
         {
             "step": "6a",
             "write": rollup_file,
@@ -172,7 +237,10 @@ def plan(data: Mapping[str, Any]) -> dict[str, Any]:
             "command": f"gh issue comment {number} --repo {w(tracker)} --body-file {w(close_file)}",
         },
         {"step": "6c", "command": label_plan["command"]},
-        {"step": "6d", "command": f"gh issue close {number} --repo {w(tracker)} --reason 'not planned'"},
+        {
+            "step": "6d",
+            "command": f"gh issue close {number} --repo {w(tracker)} --reason {w(str(label_plan['close_reason']))}",
+        },
         {"step": "6e", "command": "the board archive from `board` (skip when not on the board)"},
         {
             "step": "6f",
@@ -184,6 +252,18 @@ def plan(data: Mapping[str, Any]) -> dict[str, Any]:
             "command": f"{VETTED} rollup-amend-latest {number} {action} {w(rollup_file)}",
             "when": "6a ran with the `<pending>` draft id",
         },
-        {"step": "6g", "command": f"delete {scratch}/invalidate-{number}-*"},
+        {"step": "6g", "command": f"delete {scratch}/invalidate-{number}-* and {rollup_file}"},
     ]
-    return {"tracker": tracker, "number": number, "steps": list(steps), "labels": label_plan}
+    skipped: list[dict[str, str]] = []
+    if result == reasons.FIX:
+        why = "fix mode: the tracker stays open, on the board, as no-CVE hardening work"
+        skipped = [{"step": s["step"], "why": why} for s in steps if s["step"] in ("6d", "6e")]
+        steps = [s for s in steps if s["step"] not in ("6d", "6e")]
+    return {
+        "tracker": tracker,
+        "number": number,
+        "outcome": result,
+        "steps": steps,
+        "skipped": skipped,
+        "labels": label_plan,
+    }

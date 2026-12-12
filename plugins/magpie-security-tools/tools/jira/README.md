@@ -302,10 +302,11 @@ Under vetted-ops the URL, project and level are pinned by the policy's `[tracker
 |---|---|
 | IDs | `FOOSEC-12`, or a bare `12` expanded with the project key. |
 | `view` | `closed` when resolved or the status category is *Done*; `milestone` is the first fix version and `fix_versions` lists all of them; adds `security_level` and `warnings` (one when the issue has no level). |
-| `list` | JQL `project = KEY`, the same open / closed rule as `view` (resolution or *Done* category), one `labels = "L"` per label, `text ~ "…"` for `--search`, `level = "<security level>"` for `--restricted`, newest first. |
+| `list` | JQL `project = KEY`, the same open / closed rule as `view` (resolution or *Done* category), one `labels = "L"` per label, `text ~ "…"` for `--search`, `fixVersion = "V"` for `--fix-version`, `level = "<security level>"` for `--restricted`, newest first. |
 | `labels` | Distinct labels across the project (at most 5000 issues scanned). |
 | `create` / `edit` | `summary`, `description`, `labels`, `issuetype`, `security`; labels via `update.labels`, milestone via `fixVersions`, one assignee. |
 | `comment` | `--author` is echoed but Jira records the authenticated user. |
+| `link` | `POST /issue/KEY/remotelink` with `globalId = url=<url>`, so adding the same URL again updates the link; the URL must be `https`. |
 | `close` / `reopen` | A transition into (or out of) the *Done* category; `close` sets `Fixed` or `Won't Fix` and retries without a resolution when the screen rejects one. |
 | `attach` | Multipart upload; `--name` reduced to a base name. |
 | `body` | The description with its field headings as `### <Heading>` and `h4.`–`h6.` as `####`–`######`, raw (not JSON), for `generate-cve-json --stdin`: the same fields `field-get` reads. |

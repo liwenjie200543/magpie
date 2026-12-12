@@ -182,7 +182,7 @@ team consensus lands:
 | Class | Next step after consensus |
 |---|---|
 | `VALID` | [`security-cve-allocate`](../../plugins/magpie-security/skills/cve-allocate/SKILL.md) → Step 6 |
-| `DEFENSE-IN-DEPTH` | Close as wontfix + open a public PR for the hardening |
+| `DEFENSE-IN-DEPTH` | [`security-issue-invalidate <N> as defense-in-depth`](../../plugins/magpie-security/skills/issue-invalidate/defense-in-depth.md) keeps the tracker open as no-CVE hardening (the `fix` default), then [`security-issue-fix`](../../plugins/magpie-security/skills/issue-fix/SKILL.md) writes the public PR → [Step 5a](#step-5a--defense-in-depth-fix-the-hardening-without-a-cve) |
 | `INFO-ONLY` | [`security-issue-invalidate`](../../plugins/magpie-security/skills/issue-invalidate/SKILL.md) with the matching canned-response template |
 | `INVALID` | [`security-issue-invalidate`](../../plugins/magpie-security/skills/issue-invalidate/SKILL.md) |
 | `PROBABLE-DUP` | [`security-issue-deduplicate`](../../plugins/magpie-security/skills/issue-deduplicate/SKILL.md) |
@@ -261,6 +261,18 @@ and (for `<security-list>`-imported trackers) drafts a polite-but-firm
 reporter reply. If consensus cannot be reached, follow
 [ASF voting](https://www.apache.org/foundation/voting.html)
 on `<security-list>`.
+
+#### Step 5a — Defense-in-depth: fix the hardening without a CVE
+
+A `DEFENSE-IN-DEPTH` consensus means real hardening outside the Security Model: no CVE and no advisory, but worth a public fix.
+`security-issue-invalidate <N> as defense-in-depth` (in `fix` mode, the default unless `invalidate.defense_in_depth_default` says `close`)
+labels the tracker `defense-in-depth`, removes `needs triage`, keeps it open and on the board, records the disposition and drafts a reporter note where there is a thread.
+[`security-issue-fix`](../../plugins/magpie-security/skills/issue-fix/SKILL.md) then writes the public hardening PR with no CVE step and an optional milestone;
+[`security-issue-sync`](../../plugins/magpie-security/skills/issue-sync/defense-in-depth.md) moves `pr created` to `pr merged` without the CVE-field check,
+never proposes a CVE, release or release-manager step, and after the merge proposes `security-issue-invalidate <N> as defense-in-depth close`,
+which closes the tracker as `completed`, naming the PR the hardening landed in.
+`as defense-in-depth close` before any PR landed is the `not planned` close with `wontfix`.
+The public-text scrub of the fix applies as for any other security fix.
 
 If a candidate duplicate is detected,
 [`security-issue-deduplicate`](../../plugins/magpie-security/skills/issue-deduplicate/SKILL.md)
@@ -422,8 +434,9 @@ hand-off comment, all of it single clicks in the CVE tool —
    adapter, that is the record's `#email` tab.)
 3. **Stop.** Sync drives the rest at the archive-URL trigger
    (Step 14). The RM does not paste JSON anywhere, does not
-   promote the record from `publish-ready` to `public`, does
-   not close the tracker.
+   close the tracker, and does not promote the record from
+   `publish-ready` to `public` — nor does sync: that move is the
+   CVE tool administrators' `cve.org` submission.
 4. **Update the project's public security pages** with the
    advisory once the email has shipped — the
    [ASF security-committers policy](https://www.apache.org/security/committers.html)
@@ -482,17 +495,17 @@ one pass sync:
 5. Re-pushes the regenerated JSON via the
    [`<cve-tool>`](../../tools/cve-tool/README.md) adapter's
    `push_update()` method.
-6. Promotes the record from `publish-ready` to `public` via the
-   adapter's `publish()` method — the CNA-feed dispatch to
-   [`cve.org`](https://cve.org), formerly a manual UI click but
-   now driven by sync since the archive URL is the real-world
-   signal that the advisory has shipped. The exact wire
-   mechanism depends on the adapter (`cve_authority.publication_propagation`
-   declares whether sync `poll`s for the result, awaits a
-   `webhook`, or treats the move as `manual`); sync runs
-   `cve-tool publish`, which for the Vulnogram adapter calls
-   [`vulnogram-api-record-publish`](../../tools/cve-tool-vulnogram/oauth-api/README.md)
-   under `poll`.
+6. Leaves the record at `publish-ready`. Sync **never** promotes it
+   to `public`: in the ASF CVE tool the administrators' `READY` →
+   `PUBLIC` move *is* the submission to [`cve.org`](https://cve.org),
+   and a move to `PUBLIC` made by anyone else submits nothing and
+   takes the record out of the queue the administrators work from.
+   Both write paths refuse it: the push refuses any move into
+   `public`, and `cve-tool publish` (for Vulnogram,
+   [`vulnogram-api-record-publish`](../../tools/cve-tool-vulnogram/oauth-api/README.md))
+   refuses unless `cve.org` already has the record `PUBLISHED`. Sync
+   then `poll`s `cve.org` (`cve_authority.publication_propagation`)
+   until the record resolves there.
 7. Moves the project-board column to `Announced`.
 8. Closes the tracker as `completed`.
 9. Archives the tracker from the `Announced` column via the
@@ -511,14 +524,13 @@ one pass sync:
 
 Until *Public advisory URL* is populated, the sync skill will
 not propose `announced` or any of the downstream steps —
-promoting a CVE record to `public` with an empty
+staging a CVE record for submission with an empty
 `vendor-advisory` reference would leak a broken record into
 [`cve.org`](https://cve.org).
 
 When the adapter's write path is not available (no credentials,
 expired session, transient HTTP error on the `push_update()` or
-`publish()` call), the JSON re-push and the
-`publish-ready → public` promotion and the tracker close all
+`publish()` call), the JSON re-push and the tracker close
 defer to the next sync that resolves the push issue; the
 manual-paste variant of the publication-ready notification
 comment is posted in that case explaining the deferral.
@@ -567,6 +579,10 @@ flowchart TD
     A([report on project security list]) -->|step 2: security-issue-import| B[needs triage]
     A2([security-relevant fix in public PR]) -->|step 2 alt: security-issue-import-from-pr| C
     B -->|step 5: consensus invalid| X1([invalid / not CVE worthy / duplicate / wontfix])
+    B -->|step 5a: defense-in-depth, fix mode| K[defense-in-depth]
+    K -->|public hardening PR opened| K2[defense-in-depth + pr created]
+    K2 -->|PR merges| K3[defense-in-depth + pr merged]
+    K3 -->|invalidate as defense-in-depth close| Z2([closed as completed, no CVE])
     B -->|step 5: consensus valid| C["scope label<br/>(project-specific — see<br/>projects/&lt;PROJECT&gt;/scope-labels.md)"]
     C -->|step 6: CVE reserved by PMC member| D[cve allocated]
     D -->|step 10: public PR opened| E[pr created]
@@ -579,7 +595,7 @@ flowchart TD
     classDef closed fill:#f8d7da,stroke:#842029,color:#000;
     classDef done fill:#d1e7dd,stroke:#0f5132,color:#000;
     class X1,Z closed;
-    class H,J done;
+    class H,J,Z2 done;
 ```
 
 The dashed-equivalent entry from `A2` represents the deliberate-import
@@ -611,6 +627,7 @@ labels the adopting project defines.
 | `fix released` | A release containing the fix has shipped to users; advisory has not been sent yet. Gated on the two-stage check (six mandatory body fields populated + CVE record state `review-ready`). | 12 | 14 (replaced by `announced - emails sent` at the archive-URL combined apply) |
 | `announced - emails sent` | The public advisory has been sent to the project's announce and users mailing lists (see `<project-config>/project.md → Mailing lists`). The issue **stays open** after this label is applied; closing happens at Step 14 once sync sees the advisory archived on `<users-list>`. | 14 (combined apply with `announced`) | never (stays on the issue after closing for audit history) |
 | `announced` | The public advisory URL has been captured in the tracking issue's *Public advisory URL* body field and the attached CVE JSON has been regenerated so its `references[]` now carries the `vendor-advisory` URL. The CVE record has been promoted to `public` via `<cve-tool>.publish()` and the tracker has been closed and archived from the board — all in the same Step 14 combined apply. No label changes at close — the issue closes with `announced` still set. | 14 | never (stays on the issue after closing) |
+| `defense-in-depth` | No-CVE hardening outside the Security Model. In `fix` mode the tracker stays open with it through `pr created` / `pr merged` until the landed close (`completed`); in `close` mode it closes with `wontfix`. Never carries `cve allocated`. | 5 | never (stays on the issue after closing) |
 | `wontfix` / `invalid` / `not CVE worthy` / `duplicate` | Closing dispositions for reports that are not valid or not CVE-worthy. | 5 / 6 | — |
 
 The [`security-issue-sync`](../../plugins/magpie-security/skills/issue-sync/SKILL.md)

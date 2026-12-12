@@ -119,6 +119,8 @@ SAMPLE = {
     "product": "Apache Foo",
     "board_field": "area",
     "name": "scan-2026-11",
+    "thread": "8szqjdl0b602ryr3jrcfh3mgw6osb95f",
+    "plan": "3.0.0",
 }
 
 
@@ -302,21 +304,52 @@ EXPECTED_LOCAL = {
 
 
 def test_expected_table_covers_every_translation() -> None:
-    assert set(EXPECTED_LOCAL) == set(tracker_backends.TRANSLATIONS)
+    assert set(EXPECTED_LOCAL) | tracker_backends.JIRA_ONLY == set(tracker_backends.TRANSLATIONS)
 
 
 @pytest.mark.parametrize("op_name", sorted(EXPECTED_LOCAL))
 def test_local_translation(local_policy: Path, op_name: str, capsys: pytest.CaptureFixture[str]) -> None:
     code, out, _ = _dry_run(local_policy, op_name, capsys)
     assert code == cli.EXIT_OK
-    argv = out.splitlines()[0].split(" ")
-    prefix = ["uv", "run", "--quiet", "--project", str(REPO_TOOLS / "local-tracker"), "magpie-local-tracker"]
-    assert argv[: len(prefix)] == prefix
-    assert argv[len(prefix) : len(prefix) + 2] == ["--root", str(local_policy.parent / "reports")]
-    # Titles and queries hold spaces; compare the joined tail.
-    assert " ".join(argv[len(prefix) + 2 :]) == " ".join(EXPECTED_LOCAL[op_name])
+    line = out.splitlines()[0]
+    prefix = (
+        f"uv run --quiet --project {REPO_TOOLS / 'local-tracker'} "
+        f"magpie-local-tracker --root {local_policy.parent / 'reports'}"
+    )
+    assert line.startswith(prefix)
+    # The checkout and the titles/queries may hold spaces, so compare the
+    # rendered line as a string rather than splitting it.
+    assert line[len(prefix) :].removeprefix(" ") == " ".join(EXPECTED_LOCAL[op_name])
     if ops.OPS[op_name].body_files:
         assert "(stdin: 6 bytes)" in out
+
+
+def test_add_link_on_jira(jira_policy: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code, out, err = _dry_run(jira_policy, "issue-add-link", capsys)
+    assert code == cli.EXIT_OK, err
+    assert out.splitlines()[0].endswith(
+        "link 7 --link-url https://lists.apache.org/thread/8szqjdl0b602ryr3jrcfh3mgw6osb95f --link-title=Path traversal in upload"
+    )
+
+
+def test_add_link_refused_on_local_files(local_policy: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code, _, err = _dry_run(local_policy, "issue-add-link", capsys)
+    assert code != cli.EXIT_OK
+    assert "only available on the jira tracker" in err
+
+
+def test_fix_version_list_on_jira(jira_policy: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code, out, err = _dry_run(jira_policy, "issue-list-fix-version", capsys)
+    assert code == cli.EXIT_OK, err
+    assert out.splitlines()[0].endswith("list --state open --fix-version 1.2.3 --limit 1000 --restricted")
+
+
+def test_fix_version_list_refused_on_local_files(
+    local_policy: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = _dry_run(local_policy, "issue-list-fix-version", capsys)
+    assert code != cli.EXIT_OK
+    assert "only available on the jira tracker" in err
 
 
 @pytest.mark.parametrize("op_name", sorted(set(EXPECTED_LOCAL) - {"tracker-pending", "tracker-publish"}))

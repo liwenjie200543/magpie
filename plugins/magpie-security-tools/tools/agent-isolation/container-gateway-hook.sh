@@ -28,10 +28,9 @@
 #   start   SessionStart — <python> -I container_gateway serve --project=<root> --daemon
 #   stop    SessionEnd   — <python> -I container_gateway stop  --project=<root>
 #   ensure  PreToolUse (Bash) — as start, but only when the command names
-#           docker, docker-buildx or podman and the gateway is not running;
-#           waits briefly for its sockets so the command does not race the
-#           start. It judges $CLAUDE_PROJECT_DIR, never the payload's cwd (see
-#           below).
+#           docker or podman and the gateway is not running; waits briefly for
+#           its sockets so the command does not race the start. It judges
+#           $CLAUDE_PROJECT_DIR, never the payload's cwd (see below).
 #
 # Trust model: the hook runs outside the sandbox, so everything it executes --
 # the interpreter, the standard library under it, and the gateway source -- must
@@ -56,7 +55,7 @@
 #   $HOME/.claude/scripts/container-gateway/python (an operator pin, one line),
 #   then fixed Homebrew and system locations, then uv-managed CPython under
 #   $HOME/.local/share/uv/python (newest minor first). The first one outside every
-#   writable root that is Python 3.11 or newer wins; none means the hook logs one
+#   writable root that is Python 3.14 or newer wins; none means the hook logs one
 #   line and does nothing.
 #
 #   The gateway source is looked up in $MAGPIE_CONTAINER_GATEWAY_SRC (development
@@ -142,9 +141,6 @@ esac
 for var in $(compgen -e); do
     [[ $var == GIT_* ]] && unset "$var"
 done
-# Strip ambient SSH agent and BuildKit limit vars so sandbox/session env never
-# alters BuildKit daemon configuration or exposes an SSH agent to the gateway.
-unset SSH_AUTH_SOCK MAGPIE_CONTAINER_GATEWAY_BUILDKIT_MEMORY MAGPIE_CONTAINER_GATEWAY_BUILDKIT_PIDS
 
 log() { printf '%s: %s\n' "${0##*/}" "$*" >&2; }
 
@@ -170,7 +166,7 @@ payload="$(cat 2>/dev/null || true)"
 # can already get this far by naming docker.
 if [[ $action == ensure ]]; then
     command_line="$(printf '%s' "$payload" | jq -r '.tool_input.command // empty' 2>/dev/null || true)"
-    container_names='(docker(-buildx|-compose)?|podman(-compose)?)'
+    container_names='(docker|podman)(-compose)?'
     declared="${MAGPIE_CONTAINER_GATEWAY_ENSURE_WORDS:-}"
     if [[ ${CLAUDE_PROJECT_DIR:-} == /* ]]; then
         for settings in "$CLAUDE_PROJECT_DIR/.claude/settings.json" "$CLAUDE_PROJECT_DIR/.claude/settings.local.json"; do
@@ -188,7 +184,7 @@ if [[ $action == ensure ]]; then
     for word in ${extra_words[@]+"${extra_words[@]}"}; do
         if [[ ! $word =~ ^[A-Za-z0-9_.:-]+$ ]]; then
             log "ignoring MAGPIE_CONTAINER_GATEWAY_ENSURE_WORDS: \"$word\" is not a plain word"
-            container_names='(docker(-buildx|-compose)?|podman(-compose)?)'
+            container_names='(docker|podman)(-compose)?'
             break
         fi
         # `.` is the only character the word check allows that a regex reads specially.
@@ -631,7 +627,7 @@ if [[ -r $pin ]] && ! under_writable_root "$pin"; then
 fi
 python_candidates+=(/opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3)
 # uv-managed CPython, newest minor first; the free-threaded builds are left out.
-for minor in 14 13 12 11; do
+for minor in 15 14; do
     found=()
     for uv_python in "$uv_python_dir"/cpython-3."$minor".*/bin/python3."$minor"; do
         [[ -x $uv_python && $uv_python != *freethreaded* ]] && found+=("$uv_python")
@@ -641,7 +637,7 @@ for minor in 14 13 12 11; do
         python_candidates+=("${found[i]}")
     done
 done
-for minor in 14 13 12 11; do
+for minor in 15 14; do
     python_candidates+=("/opt/homebrew/bin/python3.$minor" "/usr/local/bin/python3.$minor" "/usr/bin/python3.$minor")
 done
 
@@ -686,7 +682,7 @@ for candidate in "${python_candidates[@]}"; do
         fi
     done < <(find "$stdlib_dir" -type l -print0 2>/dev/null; find "$prefix/lib" -maxdepth 1 -type l -print0 2>/dev/null)
     (( runtime_ok )) || continue
-    "$canonical" -I -S -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1 || continue
+    "$canonical" -I -S -c 'import sys; sys.exit(sys.version_info < (3, 14))' >/dev/null 2>&1 || continue
     # Where the interpreter really loads its standard library from.
     runtime_ok=1
     while IFS= read -r dir; do
@@ -697,7 +693,7 @@ for candidate in "${python_candidates[@]}"; do
     break
 done
 if [[ -z $python ]]; then
-    log "no trusted Python 3.11+ found outside sandbox-writable directories; not starting the container gateway (pin one in $pin)"
+    log "no trusted Python 3.14+ found outside sandbox-writable directories; not starting the container gateway (pin one in $pin)"
     exit 0
 fi
 
@@ -722,162 +718,6 @@ vet_extra_args() {
     printf '%s\n' "$@"
 }
 
-buildkit_flag_re='^--(buildkit-memory|buildkit-pids)(=[^[:space:]]+)?$'
-
-vet_buildkit_opts() {
-    local expecting=0 token
-    for token in "$@"; do
-        if (( expecting )); then
-            [[ -n $token && $token != -* ]] || return 1
-            expecting=0
-            continue
-        fi
-        [[ $token =~ $buildkit_flag_re ]] || return 1
-        [[ $token == *=* ]] || expecting=1
-    done
-    (( expecting == 0 )) || return 1
-    return 0
-}
-
-validate_buildkit_opts() {
-    local err
-    err="$("$python" -I -S -c '
-import argparse, sys
-sys.path.insert(0, sys.argv.pop(1))
-from container_gateway import __main__ as cli
-p = argparse.ArgumentParser(prog="container-gateway", add_help=False)
-p.add_argument("--buildkit", action="store_true")
-p.add_argument("--buildkit-memory")
-p.add_argument("--buildkit-pids")
-ns = p.parse_args(["--buildkit", *sys.argv[1:]])
-cli._builder_limits(ns, {})
-' "$src" "$@" 2>&1)" && return 0
-    err="${err//$'\n'/ }"
-    err="${err%"${err##*[![:space:]]}"}"
-    log "ignoring $state_root/buildkit entry for $root: ${err:-invalid BuildKit limits}; starting plain gateway"
-    return 1
-}
-
-read_buildkit_args() {
-    # Reads per-project BuildKit opt-in flags from the operator-owned
-    # $state_root/buildkit file:
-    # `<project_path> [--buildkit-memory=...] [--buildkit-pids=...]`.
-    # Project paths containing spaces may be single/double-quoted,
-    # tab-separated from options, or unquoted before ` -...` options.
-    buildkit_args=()
-    local buildkit_file="$state_root/buildkit"
-    if [[ -L $state_root ]]; then
-        log "the gateway state directory $state_root is a symlink; ignoring BuildKit opt-in"
-        return 0
-    fi
-    if [[ -L $buildkit_file ]]; then
-        log "the BuildKit opt-in file $buildkit_file is a symlink; ignoring BuildKit opt-in"
-        return 0
-    fi
-    if [[ ! -e $buildkit_file ]]; then
-        return 0
-    fi
-    if [[ ! -f $buildkit_file || -p $buildkit_file ]]; then
-        log "the BuildKit opt-in path $buildkit_file is not a regular file; ignoring BuildKit opt-in"
-        return 0
-    fi
-    if under_writable_root "$buildkit_file" || overlaps_writable "$state_root"; then
-        log "the BuildKit opt-in file $buildkit_file is sandbox-writable; ignoring BuildKit opt-in"
-        return 0
-    fi
-
-    local noglob_was=0 line trimmed old_ifs raw_proj opts_str after_open before_dash proj_path resolved
-    local -a line_opts
-    case $- in *f*) noglob_was=1 ;; esac
-    while IFS= read -r line || [[ -n $line ]]; do
-        trimmed="${line#"${line%%[![:space:]]*}"}"
-        trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
-        [[ -z $trimmed || $trimmed == \#* ]] && continue
-        raw_proj=""
-        opts_str=""
-        if [[ $trimmed == \"* ]]; then
-            after_open="${trimmed#\"}"
-            if [[ $after_open != *\"* ]]; then
-                log "ignoring malformed BuildKit opt-in entry in $buildkit_file: unmatched quote"
-                continue
-            fi
-            raw_proj="${after_open%%\"*}"
-            opts_str="${after_open#*\"}"
-            if [[ -n $opts_str && $opts_str != [[:space:]]* ]]; then
-                log "ignoring malformed BuildKit opt-in entry in $buildkit_file"
-                continue
-            fi
-        elif [[ $trimmed == \'* ]]; then
-            after_open="${trimmed#\'}"
-            if [[ $after_open != *\'* ]]; then
-                log "ignoring malformed BuildKit opt-in entry in $buildkit_file: unmatched quote"
-                continue
-            fi
-            raw_proj="${after_open%%\'*}"
-            opts_str="${after_open#*\'}"
-            if [[ -n $opts_str && $opts_str != [[:space:]]* ]]; then
-                log "ignoring malformed BuildKit opt-in entry in $buildkit_file"
-                continue
-            fi
-        elif [[ $trimmed == *" -"* ]] && { before_dash="${trimmed%% -*}"; [[ $before_dash != *$'\t'* ]]; }; then
-            raw_proj="${before_dash%"${before_dash##*[![:space:]]}"}"
-            opts_str="-${trimmed#* -}"
-        elif [[ $trimmed == *$'\t'* ]]; then
-            raw_proj="${trimmed%%$'\t'*}"
-            raw_proj="${raw_proj%"${raw_proj##*[![:space:]]}"}"
-            opts_str="${trimmed#*$'\t'}"
-        else
-            raw_proj="$trimmed"
-        fi
-        [[ -n $raw_proj ]] || continue
-        opts_str="${opts_str#"${opts_str%%[![:space:]]*}"}"
-        if [[ $raw_proj == "~" ]]; then
-            proj_path="$record_home"
-        elif [[ $raw_proj == "~/"* ]]; then
-            proj_path="$record_home/${raw_proj#\~/}"
-        else
-            proj_path="$raw_proj"
-        fi
-        if [[ $proj_path != /* ]]; then
-            log "ignoring relative BuildKit opt-in project path: $raw_proj"
-            continue
-        fi
-        if [[ $proj_path == "/.." || $proj_path == */../* || $proj_path == */.. ]]; then
-            log "ignoring BuildKit opt-in path with parent traversal: $raw_proj"
-            continue
-        fi
-        [[ -d $proj_path ]] || continue
-        resolved="$(cd -P "$proj_path" 2>/dev/null && pwd -P)" || continue
-        if [[ $resolved == "$root" ]]; then
-            line_opts=()
-            if [[ -n $opts_str ]]; then
-                old_ifs="$IFS"
-                IFS=$' \t'
-                set -f
-                # shellcheck disable=SC2206  # globbing is off; splitting opt-in words is intentional
-                line_opts=($opts_str)
-                (( noglob_was )) || set +f
-                IFS="$old_ifs"
-            fi
-            if (( ${#line_opts[@]} )); then
-                if ! vet_buildkit_opts "${line_opts[@]}"; then
-                    log "ignoring $buildkit_file entry for $root: invalid BuildKit option; starting plain gateway"
-                    buildkit_args=()
-                    break
-                fi
-                if ! validate_buildkit_opts "${line_opts[@]}"; then
-                    buildkit_args=()
-                    break
-                fi
-                buildkit_args=(--buildkit "${line_opts[@]}")
-            else
-                buildkit_args=(--buildkit)
-            fi
-            break
-        fi
-    done < "$buildkit_file"
-}
-
 if [[ $action == start || $action == ensure ]]; then
     # shellcheck disable=SC2206  # word-splitting the extra args is the point
     extra=(${MAGPIE_CONTAINER_GATEWAY_ARGS:-})
@@ -886,10 +726,8 @@ if [[ $action == start || $action == ensure ]]; then
             "${0##*/}" "${MAGPIE_CONTAINER_GATEWAY_ARGS}" >&2
         extra=()
     fi
-    buildkit_args=()
-    read_buildkit_args
     # ${extra[@]+...}: bash 3.2 treats an empty array as unset under set -u.
-    args=(serve --project="$root" --daemon ${extra[@]+"${extra[@]}"} ${buildkit_args[@]+"${buildkit_args[@]}"})
+    args=(serve --project="$root" --daemon ${extra[@]+"${extra[@]}"})
 else
     args=(stop --project="$root")
 fi

@@ -115,8 +115,14 @@ decision, taken with the other maintainers.
 
 Report only when a check fails, or when the user asked what state the project
 is in. `/magpie-setup:setup verify` is the full diagnostic.
-On a pinned-snapshot or self-adopted install, setup answers to the shorter
-`/magpie-setup`: say it that way there.
+The commands above use the Claude Code marketplace spelling.
+On a pinned-snapshot or self-adopted install, setup answers to `/magpie-setup`;
+on Codex, mention it as `$magpie-setup`. Keep the argument (`config`, `update`,
+`verify`) after the name. Upgrade is its own skill, not an argument:
+on a pinned-snapshot or self-adopted install `/magpie-setup:upgrade` is the
+`magpie-setup-upgrade` skill, and on Codex `$magpie-setup-upgrade`.
+If the runtime or installed name is unknown, name the
+skill and ask the user instead of printing a command that may not exist.
 
 <!-- END MAGPIE PREFLIGHT -->
 
@@ -225,7 +231,7 @@ the full list is in [`prerequisites.md`](prerequisites.md). Step 0 checks each o
 
 | Selector | Resolves to |
 |---|---|
-| `<version>-rcN` (positional) | RC identifier (a dotted version of two or more numeric parts with no `.postN` (or a calendar date `YYYY-MM-DD` for a release wave named by date), then `-rcN` with N ≥ 1, e.g. `2.11.0-rc2`); must match the planning issue |
+| `<version>-rcN` (positional) | RC identifier (a dotted version of two or more numeric parts with no `.postN` (or a calendar date `YYYY-MM-DD` for a release wave named by date), optionally suffixed `-incubating` for an ASF podling (e.g. `2.11.0-incubating`), then `-rcN` with N ≥ 1, e.g. `2.11.0-rc2`, `2.11.0-incubating-rc2`); must match the planning issue |
 | `--force-close <reason>` | Proceed even if the window has not elapsed; reason logged in outputs |
 | `--planning-issue <url>` | Explicit planning issue URL (auto-detected if omitted) |
 

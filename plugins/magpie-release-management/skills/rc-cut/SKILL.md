@@ -103,8 +103,14 @@ decision, taken with the other maintainers.
 
 Report only when a check fails, or when the user asked what state the project
 is in. `/magpie-setup:setup verify` is the full diagnostic.
-On a pinned-snapshot or self-adopted install, setup answers to the shorter
-`/magpie-setup`: say it that way there.
+The commands above use the Claude Code marketplace spelling.
+On a pinned-snapshot or self-adopted install, setup answers to `/magpie-setup`;
+on Codex, mention it as `$magpie-setup`. Keep the argument (`config`, `update`,
+`verify`) after the name. Upgrade is its own skill, not an argument:
+on a pinned-snapshot or self-adopted install `/magpie-setup:upgrade` is the
+`magpie-setup-upgrade` skill, and on Codex `$magpie-setup-upgrade`.
+If the runtime or installed name is unknown, name the
+skill and ask the user instead of printing a command that may not exist.
 
 <!-- END MAGPIE PREFLIGHT -->
 
@@ -164,6 +170,7 @@ posted only after the RM confirms it.
 The skill emits `gpg --detach-sign --armor <artefact>` commands per artefact.
 It does not pass `--passphrase`, does not read `$GPG_PASSPHRASE`, does not reference a key file, and does not invoke `gpg` itself.
 The RM's key agent handles passphrase prompting when they run the command.
+On Claude Code, the `magpie-release-management` mod also refuses a `gpg` command that carries a passphrase, as a deterministic backstop.
 
 **Golden rule 3 — SHA-512 or SHA-256; MD5 and SHA-1 never.**
 The digest set comes from `<project-config>/release-build.md` (at least one of `sha512` and `sha256` is required; the other is optional).
@@ -226,7 +233,7 @@ The full list, with every key read, is in [`prerequisites.md`](prerequisites.md)
 
 | Selector | Resolves to |
 |---|---|
-| `<version>` (positional, required) | Release version string: a dotted version of two or more numeric parts, no `.postN` (or a calendar date `YYYY-MM-DD` for a release wave named by date) (e.g. `2.11.0`) |
+| `<version>` (positional, required) | Release version string: a dotted version of two or more numeric parts, no `.postN` (or a calendar date `YYYY-MM-DD` for a release wave named by date), optionally suffixed `-incubating` for an ASF podling (e.g. `2.11.0`, `2.11.0-incubating`) |
 | `rc<N>` (positional, required) | RC suffix `rcN` with N ≥ 1 (e.g. `rc1`; `rc0` is rejected) |
 | `--planning-issue <url>` | Explicit planning issue URL (auto-detected if omitted) |
 | `--release-branch <branch>` | Override release branch (default from `release_branch_base` in config) |
