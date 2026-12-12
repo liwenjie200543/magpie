@@ -35,9 +35,11 @@ function publishes([tool, ...args]: string[]): boolean {
     const release = args.indexOf('release');
     if (release < 0) return false;
     const action = args[release + 1];
-    if (action === 'create') return !args.some(arg => /^--(?:draft|prerelease)(?:=true)?$/.test(arg));
+    // gh reads a boolean flag's value with Go's strconv.ParseBool: `t`, `1`, `f`, `0` and
+    // the capitalised spellings count too.
+    if (action === 'create') return !args.some(arg => /^--(?:draft|prerelease)(?:=(?:true|t|1))?$/i.test(arg));
     return action === 'edit' && args.some((arg, i) =>
-      /^--(?:draft|prerelease)=false$/.test(arg) ||
+      /^--(?:draft|prerelease)=(?:false|f|0)$/i.test(arg) ||
       (/^--(?:draft|prerelease)$/.test(arg) && args[i + 1] === 'false')
     );
   }

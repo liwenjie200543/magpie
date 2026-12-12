@@ -35,6 +35,12 @@ describe('release promotion hand-off', () => {
       'aws --profile rm s3 mv s3://bucket/dev/1.2-incubating-rc2/ s3://bucket/release/1.2/ --recursive',
       'bash -c "atr release finish p 1.2"',
       'echo "$(svn mv dist/dev/p dist/release/p)"',
+      'gh release edit v1.2 --draft=f',
+      'gh release edit v1.2 --prerelease=0',
+      'sudo -u root svn mv dist/dev/p dist/release/p',
+      'timeout 60 svn mv dist/dev/p dist/release/p',
+      "bash --noprofile -c 'svn mv dist/dev/p dist/release/p'",
+      'echo "`svn mv dist/dev/p dist/release/p`"',
     ]) {
       const result = await handleBashToolCall({}, { params: { command } }, () => {
         throw new Error('executed ' + command);
@@ -56,6 +62,8 @@ describe('release promotion hand-off', () => {
       'aws s3 mv s3://bucket/tmp/ s3://bucket/archive/ --recursive',
       'echo "gh release edit v1.2 --draft=false"',
       'git status # svn mv a dist/release/p',
+      'gh release create v1.2-rc1 --draft=t',
+      "echo 'svn mv dist/dev/p dist/release/p `x`'",
     ]) {
       let calls = 0;
       const event = { command };
