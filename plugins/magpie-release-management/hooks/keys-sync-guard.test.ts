@@ -36,6 +36,12 @@ describe('keys-sync hand-off', () => {
       'git commit --message="Update KEYS"',
       'git commit -- release/KEYS',
       'git push origin keys-sync-abcdef0123456789',
+      'gpg --armor --export-secret-k ABCD',
+      'git push origin HEAD:refs/heads/keys-sync-abcdef0123456789',
+      'timeout 10 gpg --export-secret-keys ABCD',
+      'sudo -u rm gpg --export-secret-keys ABCD',
+      'bash --noprofile -c "gpg --export-secret-keys ABCD"',
+      'echo "`gpg --export-secret-keys ABCD`"',
     ]) {
       const result = await handleBashToolCall({}, { params: { command } }, () => {
         throw new Error('executed ' + command);
@@ -55,6 +61,8 @@ describe('keys-sync hand-off', () => {
       'git add KEYS.md',
       'git commit -m "document KEYS verification"',
       'echo "gpg --export-secret-keys"',
+      "echo 'gpg --export-secret-keys `x`'",
+      'timeout 10 gpg --export ABCD',
     ]) {
       const event = { command };
       let calls = 0;

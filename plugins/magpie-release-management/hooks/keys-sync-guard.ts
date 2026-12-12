@@ -36,7 +36,8 @@ export function keysSyncDenial(command: string): string | undefined {
   for (const [tool, ...args] of shellCommands(command)) {
     if (args.some(arg => privateKeyDenial(arg))) return SECRET;
     if (/^gpg2?$/.test(tool) && args.some(arg =>
-      /^--(?:export-secret-(?:sub)?keys?|export-private-keys?|secret-keyring)(?:=|$)/.test(arg)
+      // By prefix: gpg takes any unambiguous abbreviation of a long option.
+      /^--(?:export-secret-|export-private-|secret-keyr)/.test(arg)
     )) return SECRET;
 
     const keys = args.some(arg => KEYS.test(arg));
@@ -49,7 +50,7 @@ export function keysSyncDenial(command: string): string | undefined {
       )) {
         return HANDOFF;
       }
-      if (args.includes('push') && args.some(arg => /^keys-sync-[a-f\d]{16}$/i.test(arg))) return HANDOFF;
+      if (args.includes('push') && args.some(arg => /(?:^|:)(?:refs\/heads\/)?keys-sync-[a-f\d]{16}$/i.test(arg))) return HANDOFF;
     }
   }
 }
