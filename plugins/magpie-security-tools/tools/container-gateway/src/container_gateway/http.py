@@ -297,7 +297,7 @@ async def _read_chunked(
             sink.write(size_line + chunk)
             await sink.drain()
             if on_chunk is not None:
-                on_chunk(chunk[:-2])
+                await asyncio.to_thread(on_chunk, chunk[:-2])
         else:
             out += chunk[:-2] if chunk else b""
 
@@ -324,7 +324,11 @@ async def pump(
     on_chunk: Callable[[bytes], None] | None = None,
     before_finish: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
-    """Stream a body from ``reader`` to ``writer`` exactly as framed by ``head``."""
+    """Stream a body from ``reader`` to ``writer`` exactly as framed by ``head``.
+
+    Await each observer call in order so a slow archive decoder neither
+    blocks other connections nor queues an unbounded number of chunks.
+    """
     if head.chunked:
         await _read_chunked(reader, writer, 0, on_chunk=on_chunk, before_finish=before_finish)
         return
@@ -334,7 +338,7 @@ async def pump(
             writer.write(chunk)
             await writer.drain()
             if on_chunk is not None:
-                on_chunk(chunk)
+                await asyncio.to_thread(on_chunk, chunk)
         if before_finish is not None:
             await before_finish()
         return
@@ -349,7 +353,7 @@ async def pump(
         n -= len(chunk)
         if n == 0:
             if on_chunk is not None:
-                on_chunk(chunk)
+                await asyncio.to_thread(on_chunk, chunk)
             if before_finish is not None:
                 await before_finish()
             writer.write(chunk)
@@ -358,7 +362,7 @@ async def pump(
             writer.write(chunk)
             await writer.drain()
             if on_chunk is not None:
-                on_chunk(chunk)
+                await asyncio.to_thread(on_chunk, chunk)
 
 
 def _try_write_eof(writer: asyncio.StreamWriter) -> None:

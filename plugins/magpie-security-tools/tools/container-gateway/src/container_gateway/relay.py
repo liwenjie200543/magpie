@@ -264,7 +264,7 @@ class Relay:
         ident, answered, _, _ = await self._resolve(route, name)
         return ident, answered
 
-    def _owned_image(self, family: Family, status: int | None, info: Any) -> bool:
+    async def _owned_image(self, family: Family, status: int | None, info: Any) -> bool:
         """Whether ``info`` describes an image in this project's loaded-image ledger.
 
         Refuses any image that carries another project's ``LABEL_KEY``, even if
@@ -283,7 +283,7 @@ class Relay:
         ident = _ident_of(info)
         if not ident or not _IDENT_RE.fullmatch(ident):
             return False
-        return self.ledger.contains(ident)
+        return await asyncio.to_thread(self.ledger.contains, ident)
 
     async def _list_image_ids(self, libpod: bool) -> set[str] | None:
         """Snapshot all image IDs on the backend before ``POST /images/load``."""
@@ -312,14 +312,14 @@ class Relay:
         new_ids: list[str] = []
         seen: set[str] = set()
 
-        async def _try_claim(target_ref: str, allowed: frozenset[str] | None) -> bool:
+        async def _try_claim(target_ref: str, allowed: frozenset[str]) -> bool:
             status, info = await self._request_json("GET", _inspect_target(Family.IMAGES, target_ref, libpod))
             if not _ok(status) or not isinstance(info, dict):
                 return False
             ident = _ident_of(info)
             if not ident or not _IDENT_RE.fullmatch(ident):
                 return False
-            if allowed is not None and ident not in allowed:
+            if ident not in allowed:
                 return False
             if ident in before_ids:
                 return False
@@ -333,7 +333,7 @@ class Relay:
 
         for ref in parser.refs:
             if is_immutable_image_id(ref):
-                if archive.saw_archive and ref not in verified_ids:
+                if ref not in verified_ids:
                     continue
                 await _try_claim(ref, frozenset({ref}))
                 continue
@@ -350,7 +350,12 @@ class Relay:
                     await _try_claim(own_id, frozenset({own_id}))
 
         if new_ids:
-            self.ledger.record(new_ids)
+            try:
+                await asyncio.to_thread(self.ledger.record, new_ids)
+            except OSError as exc:
+                # The backend already loaded the image. Finish the response even
+                # when the project cannot retain permission to manage it.
+                log.warning("failed recording loaded images in %s: %s", self.ledger.path, exc)
 
     async def _resolve(self, route: Route, name: str) -> tuple[str | None, bool, Any, bool]:
         """``resource_id_if_labelled``, owning inspect payload, and whether
@@ -372,11 +377,11 @@ class Relay:
         status, info = await self._request_json("GET", _inspect_target(route.family, name, route.libpod))
         via_ledger = False
         if not self._owned(status, info):
-            if self._owned_image(route.family, status, info):
+            if await self._owned_image(route.family, status, info):
                 via_ledger = True
             else:
                 if route.family is Family.IMAGES and status == 404 and self.ledger is not None:
-                    self.ledger.discard(name)
+                    await asyncio.to_thread(self.ledger.discard, name)
                 return None, _answered(status), None, False
         ident = str(info.get("Id") or info.get("ID") or info.get("Name") or name)
         return (ident if _IDENT_RE.fullmatch(ident) else name), True, info, via_ledger
@@ -916,8 +921,8 @@ class Relay:
                 assert archive_inspector is not None
                 assert response_parser is not None
                 assert before_ids is not None
-                response_parser.finish()
-                archive_inspector.finish()
+                await asyncio.to_thread(response_parser.finish)
+                await asyncio.to_thread(archive_inspector.finish)
                 if not response_parser.has_error:
                     await self._record_loaded_images(
                         response_parser, archive_inspector, before_ids, route.libpod
@@ -940,13 +945,13 @@ class Relay:
                 and resolved_ident is not None
             ):
                 if status == "404":
-                    self.ledger.discard(resolved_ident)
+                    await asyncio.to_thread(self.ledger.discard, resolved_ident)
                 elif status.isdigit() and 200 <= int(status) < 300:
                     recheck_status, _ = await self._request_json(
                         "GET", _inspect_target(Family.IMAGES, resolved_ident, route.libpod)
                     )
                     if recheck_status == 404:
-                        self.ledger.discard(resolved_ident)
+                        await asyncio.to_thread(self.ledger.discard, resolved_ident)
             if eof_framed:
                 return False
         return (resp.get("connection") or "").lower() != "close"
@@ -989,12 +994,12 @@ class Relay:
             )
 
         pruned_extra: list[tuple[str, int, Any]] = []
-        for ident in sorted(self.ledger.ids()):
+        for ident in sorted(await asyncio.to_thread(self.ledger.ids)):
             inspect_status, info = await self._request_json(
                 "GET", _inspect_target(Family.IMAGES, ident, route.libpod)
             )
             if inspect_status == 404:
-                self.ledger.discard(ident)
+                await asyncio.to_thread(self.ledger.discard, ident)
                 continue
             if not _ok(inspect_status) or not isinstance(info, dict):
                 continue
@@ -1006,10 +1011,10 @@ class Relay:
             del_target = f"/libpod/images/{ident}" if route.libpod else f"/images/{ident}?noprune=1"
             del_status, del_body = await self._request_json("DELETE", del_target)
             if del_status == 404:
-                self.ledger.discard(ident)
+                await asyncio.to_thread(self.ledger.discard, ident)
                 continue
             if _ok(del_status):
-                self.ledger.discard(ident)
+                await asyncio.to_thread(self.ledger.discard, ident)
                 raw_size = info.get("Size")
                 size = raw_size if isinstance(raw_size, int) else 0
                 pruned_extra.append((ident, size, del_body))

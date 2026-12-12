@@ -17,14 +17,11 @@
 
 """Per-project ledger of image IDs loaded through the gateway (``POST /images/load``).
 
-BuildKit-loaded images arrive via ``docker load`` / ``POST /images/load``
-without an ``org.apache.magpie.project`` label, because tar streams carry no
-container-gateway image-label metadata. This module tracks loaded image IDs in
-a per-project JSON ledger under the operator's account directory (never under
-the project tree, run directory, or extra bind mounts), streams uploaded load
-tarballs to cryptographically verify image config digests before trusting mutable
-tag responses, and parses load progress responses incrementally without arbitrary
-prefix truncation.
+The gateway cannot inject project labels into uploaded image archives.
+For Docker, Podman and BuildKit loads, verify both tags and immutable IDs
+against uploaded config digests and parse progress responses incrementally.
+Keep the ledger under the operator's account directory, outside the project
+tree, run directory and extra bind mounts.
 """
 
 import asyncio

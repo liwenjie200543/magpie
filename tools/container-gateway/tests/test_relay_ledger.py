@@ -22,13 +22,16 @@ import hashlib
 import io
 import json
 import tarfile
+import threading
 from collections.abc import Coroutine
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from container_gateway.http import read_head
 from container_gateway.labels import LABEL_KEY
-from container_gateway.ledger import ImageLedger
+from container_gateway.ledger import ImageLedger, LoadArchiveInspector
 from container_gateway.policy import PolicyContext
 from container_gateway.relay import Relay
 
@@ -220,6 +223,85 @@ def test_cross_project_tag_hijack_and_unverified_upload_cannot_claim_other_image
         status2, _, _ = await call(relay, _load_request("/v1.45/images/load", b"not-a-tar"))
         assert status2 == 200
         assert not ledger.contains(other_id)
+
+    run(scenario())
+
+
+def test_load_keeps_complete_response_when_ledger_cannot_be_written(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def scenario() -> None:
+        backend, ledger, relay = make_stack(tmp_path)
+        # A file in place of the state directory prevents writes even as root.
+        ledger.path.parent.parent.write_bytes(b"occupied")
+        payload, [ident] = _make_image_tar([(["demo:dev"], "write-failure")])
+        result = {"stream": "Loaded image: demo:dev\n"}
+
+        def on_load(fb: FakeBackend, _body: Any, _q: Any, _lp: bool) -> bytes:
+            fb.add_image("demo:dev", ident, {})
+            return _json(200, result)
+
+        backend.load_handler = on_load
+        status, _, body = await call(relay, _load_request("/images/load", payload))
+        assert status == 200
+        assert json.loads(body) == result
+        assert "failed recording loaded images" in caplog.text
+        assert not ledger.path.exists()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_load_requires_archive_proof_for_immutable_id(tmp_path: Path, valid: bool) -> None:
+    async def scenario() -> None:
+        backend, ledger, relay = make_stack(tmp_path)
+        payload, [ident] = _make_image_tar([([], "untagged")])
+
+        def on_load(fb: FakeBackend, _body: Any, _q: Any, _lp: bool) -> bytes:
+            fb.add_image(ident, ident, {})
+            return _json(200, {"stream": f"Loaded image ID: {ident}\n"})
+
+        backend.load_handler = on_load
+        status, _, _ = await call(relay, _load_request("/images/load", payload if valid else b"invalid"))
+        assert status == 200
+        assert ledger.contains(ident) is valid
+
+    run(scenario())
+
+
+def test_load_and_remove_run_blocking_work_off_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    loop_thread = threading.get_ident()
+    calls: set[str] = set()
+
+    def check_thread(cls: type, name: str) -> None:
+        original = getattr(cls, name)
+
+        def checked(*args: Any, **kwargs: Any) -> Any:
+            assert threading.get_ident() != loop_thread
+            calls.add(name)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(cls, name, checked)
+
+    for method in ("feed", "finish"):
+        check_thread(LoadArchiveInspector, method)
+    for method in ("record", "contains", "discard"):
+        check_thread(ImageLedger, method)
+
+    async def scenario() -> None:
+        backend, _, relay = make_stack(tmp_path)
+        payload, [ident] = _make_image_tar([(["demo:dev"], "thread")])
+
+        def on_load(fb: FakeBackend, _body: Any, _q: Any, _lp: bool) -> bytes:
+            fb.add_image("demo:dev", ident, {})
+            return _json(200, {"stream": "Loaded image: demo:dev\n"})
+
+        backend.load_handler = on_load
+        status, _, _ = await call(relay, _load_request("/images/load", payload))
+        assert status == 200
+        status, _, _ = await call(relay, b"DELETE /images/demo:dev HTTP/1.1\r\nHost: x\r\n\r\n")
+        assert status == 200
+        assert calls == {"feed", "finish", "record", "contains", "discard"}
 
     run(scenario())
 
