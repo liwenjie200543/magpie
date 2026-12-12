@@ -175,7 +175,7 @@ _SHELL_VALUE_FLAGS = frozenset("oO")
 _SHELL_LONG_VALUE = frozenset({"rcfile", "init-file"})
 # A guarded head anywhere in a command line, as a word: what makes a line that
 # cannot be tokenised worth refusing rather than letting through.
-_GUARDED_WORD_RE = re.compile(r"\b(?:git|gh|docker(?:-buildx|-compose)?)\b")
+_GUARDED_WORD_RE = re.compile(r"\b(?:git|gh)\b")
 # Quoting bash removes from a word before running it (`g'i't`, `"g"h`, `g\it`,
 # `g\<newline>it`, `$'g'h`).
 _QUOTING_RE = re.compile(r"\\\n|\$(?=['\"])|['\"\\]")
@@ -192,10 +192,35 @@ _LITERAL_HEAD_RE = re.compile(
 )
 
 
-def _names_guarded(text: str) -> bool:
-    """Whether ``text`` names ``git`` / ``gh`` as a word once bash's quote
-    removal has run, so quoting inside the word does not hide it."""
-    return bool(_GUARDED_WORD_RE.search(_QUOTING_RE.sub("", text)))
+def _guarded_word(text: str) -> str | None:
+    """Keep the git/gh word check. For Docker require a gateway command head."""
+    stripped = _QUOTING_RE.sub("", text)
+    match = _GUARDED_WORD_RE.search(stripped)
+    if match:
+        return match.group()
+    if "docker" not in stripped:
+        return None
+    # Recover complete words up to a broken quote. An argument or filename
+    # mentioning Docker must not turn an unrelated parse error into a denial.
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()")
+    lexer.whitespace_split = True
+    lexer.whitespace = " \t\r"
+    words: list[str] = []
+    while True:
+        try:
+            token = lexer.get_token()
+        except ValueError:
+            token = None
+        if token and token[0] not in ";&|()\n":
+            words.append(token)
+            continue
+        if words:
+            seg = Segment(words, text)
+            if seg.argv and seg.argv[0] in _DOCKER_HEADS and _targets_gateway(seg):
+                return seg.argv[0]
+            words = []
+        if token is None:
+            return None
 
 
 def _truthy(val: str | None) -> bool:
@@ -422,6 +447,7 @@ class Segment:
         #: True when the line (or a shell `-c` string in it) could not be
         #: tokenised and names a guarded head; `dispatch` refuses the line.
         self.untokenised = False
+        self.parse_head: str | None = None
         argv = self._take_assignments(tokens)
         for _ in range(_UNWRAP_LIMIT):
             before = argv
@@ -787,7 +813,7 @@ def _strip_heredoc_bodies(command: str) -> str:
                 pending.pop(0)
                 text = "\n".join(body)
                 all_sinks = all_sinks and sink
-                if _names_guarded(text):
+                if _guarded_word(text):
                     expands = not quoted and _SUBSTITUTION_RE.search(text)
                     if expands or not sink:
                         return command
@@ -1177,7 +1203,7 @@ class _Lexer:
             target.bodies.append(body)
             if not quoted:
                 self._body_substitutions(body, depth)
-            if _names_guarded(body) and (self.run_bodies or not _is_sink_command(target)):
+            if _guarded_word(body) and (self.run_bodies or not _is_sink_command(target)):
                 self._sub(body, depth + 1)
         return i
 
@@ -1604,8 +1630,8 @@ def split_segments(
     backslash) yields one opaque segment with no ``argv``, never no segments,
     so a caller asking what every part of the line runs cannot take it for an
     empty line. The segment is marked ``untokenised``, which ``dispatch``
-    refuses, when the line names a guarded head (``git`` / ``gh`` as a word,
-    after quote removal) or holds an expansion or line continuation that could
+    refuses, when the line names git or gh, runs a gateway Docker command,
+    or holds an expansion or line continuation that could
     build one, since the guards cannot see what such a line runs."""
     try:
         # A heredoc body naming a guarded head is data only where
@@ -1624,7 +1650,8 @@ def split_segments(
                 _initial_buildkit_state=_initial_buildkit_state,
             )
         seg = Segment([], command, command)
-        seg.untokenised = _names_guarded(command) or bool(_EXPANSION_RE.search(command))
+        seg.parse_head = _guarded_word(command)
+        seg.untokenised = bool(seg.parse_head or _EXPANSION_RE.search(command))
         return [seg]
     segments: list[Segment] = []
     ssh_states = _unconditional_ssh_sock_states(commands, initial=_initial_ssh_state)
@@ -1747,7 +1774,7 @@ def _shell_segments(seg: Segment, depth: int) -> list[Segment]:
     if script is None:
         return [seg]
     if depth >= _SHELL_DEPTH:
-        if _names_guarded(script):
+        if _guarded_word(script):
             seg.unparsed = True
         return [seg]
     if "SSH_AUTH_SOCK" in seg.env:
@@ -2791,6 +2818,7 @@ def guard_empty_rebase(seg: Segment, cwd: str | None) -> str | None:
     return None
 
 
+_DOCKER_HEADS = frozenset({"docker", "docker-buildx", "docker-compose"})
 BUILDX_SSH_OVERRIDE_ENV = "MAGPIE_ALLOW_BUILDX_SSH"
 BUILDX_ALLOW_OVERRIDE_ENV = "MAGPIE_ALLOW_BUILDX_ALLOW"
 BUILDX_CONFIG_OVERRIDE_ENV = "MAGPIE_ALLOW_BUILDX_CONFIG"
@@ -3077,13 +3105,41 @@ def _explicit_classic_builder(seg: Segment, kind: str) -> bool:
     return _is_classic_buildkit_value(os.environ.get("DOCKER_BUILDKIT", ""))
 
 
+def _targets_gateway(seg: Segment) -> bool:
+    """Recognise gateway settings without probing a socket or reading client files."""
+
+    def env(name: str) -> str:
+        if name in seg.env:
+            return seg.env[name]
+        if seg.env_cleared or name in seg.unset_env:
+            return ""
+        return os.environ.get(name, "")
+
+    options = seg.argv[1 : _skip_cli_opts(seg.argv, 1, _DOCKER_GLOBAL_VALUE_FLAGS)]
+    host = _opt_value(options, "-H", "--host")
+    if _opt_value(options, "-c", "--context") or (host is None and env("DOCKER_CONTEXT")):
+        return False
+    if host is None:
+        host = env("DOCKER_HOST")
+    if not host.startswith("unix:///") or not host.endswith("/docker.sock"):
+        return False
+    run = Path(host.removeprefix("unix://")).parent
+    # Adopted checkout, git-common-dir worktree, or a custom --run-dir
+    # paired with the buildx directory proposed by gateway settings.
+    return (
+        run.parts[-2:] == (".apache-magpie-local", "run")
+        or run.parts[-3:-1] == ("apache-magpie", "run")
+        or env("BUILDX_CONFIG") == str(run / "buildx")
+    )
+
+
 def guard_buildx_security(seg: Segment, cwd: str | None) -> str | None:
     """Refuse ``buildx`` SSH agent forwarding, capability entitlements, active
     ``SSH_AUTH_SOCK`` in BuildKit-capable builds, and unverifiable config-driven
     Bake/Compose builds."""
     del cwd
     invocation = _docker_build_invocation(seg.argv)
-    if invocation is None:
+    if invocation is None or not _targets_gateway(seg):
         return None
     kind, args = invocation
     has_ssh = False
@@ -3980,7 +4036,6 @@ def guard_vetted_ops_caller(seg: Segment, transcript_path: str | None) -> str | 
 BUILTIN_GUARDS: tuple[Callable[[Segment, str | None], str | None], ...] = (
     guard_commit_trailer,
     guard_empty_rebase,
-    guard_buildx_security,
 )
 
 # Only commands in these families are inspected; everything else takes the
@@ -3991,7 +4046,7 @@ BUILTIN_GUARDS: tuple[Callable[[Segment, str | None], str | None], ...] = (
 # inspected too, as `vetted-op:<operation>`: it runs the same `gh pr edit` a
 # guard enforces, so moving the call into the operation must not move it out
 # of the guard's sight.
-GUARDED_HEADS = frozenset({"docker", "docker-buildx", "docker-compose", "gh", "git", "lefthook"})
+GUARDED_HEADS = _DOCKER_HEADS | frozenset({"gh", "git", "lefthook"})
 
 # Colon-separated extra guard directories, searched before the discovered ones.
 # Skill-owned guards no longer need it (``framework_root`` finds them in place);
@@ -4530,12 +4585,12 @@ def dispatch(
     segments = split_segments(command)
     for seg in segments:
         if seg.untokenised and not seg.override():
+            word = seg.parse_head
+            subject = f"names `{word}`" if word else "contains a possible command expansion"
             return (
-                "agent-guard[parse]: this command names `git` / `gh`, or holds an expansion that "
-                "could build either, but its quoting cannot be parsed (an unbalanced quote or a "
-                "trailing backslash), so the guards cannot see what it runs. Simplify the quoting: "
-                "put a long or multi-line message in a file and pass it with `-F <file>` / "
-                "`--body-file <file>`."
+                f"agent-guard[parse]: this command {subject}, but its quoting cannot be parsed "
+                "(an unbalanced quote or a trailing backslash). Simplify the quoting so the "
+                "guards can see what runs."
             )
         if seg.unparsed and not seg.override():
             return (
@@ -4577,6 +4632,13 @@ def dispatch(
         kinds = command_kinds(seg)
         if not kinds:
             continue  # fast path — non-guarded command family
+        # Docker has only the gateway-specific rule. Skip universal git
+        # checks and contributed guard discovery on ordinary Docker calls.
+        if kinds & _DOCKER_HEADS:
+            reason = guard_buildx_security(seg, cwd)
+            if reason:
+                return reason
+            continue
         # Bundled guards (trusted, in-process; each self-filters its command).
         for builtin in BUILTIN_GUARDS:
             try:

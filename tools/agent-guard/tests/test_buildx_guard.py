@@ -21,13 +21,68 @@ import pytest
 
 import agent_guard
 
+GATEWAY = "unix:///project/.apache-magpie-local/run/docker.sock"
+
+
+@pytest.fixture(autouse=True)
+def gateway_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DOCKER_HOST", GATEWAY)
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.delenv("BUILDX_CONFIG", raising=False)
+
+
+@pytest.mark.parametrize("host", ["", "unix:///var/run/docker.sock", "tcp://example.test:2376"])
+def test_ordinary_docker_is_unaffected(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    monkeypatch.setenv("DOCKER_HOST", host)
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+    for cmd in ("docker build .", "docker compose up -d", "docker-compose run web", "docker build 'oops"):
+        assert agent_guard.dispatch(cmd) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "docker -c myctx buildx build .",
+        "docker --host=unix:///var/run/docker.sock compose up",
+        "env -u DOCKER_HOST docker compose up",
+        "env -i docker compose up",
+        "DOCKER_HOST=unix:///tmp/other.sock docker compose up",
+        "DOCKER_CONTEXT=desktop-linux docker compose up",
+    ],
+)
+def test_explicit_non_gateway_target_is_unaffected(monkeypatch: pytest.MonkeyPatch, cmd: str) -> None:
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+    assert agent_guard.dispatch(cmd) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        f"docker -H {GATEWAY} build --ssh default .",
+        f"DOCKER_HOST={GATEWAY} docker compose up",
+        "docker --host=unix:///repo/.git/apache-magpie/run/main/docker.sock compose up",
+        "DOCKER_HOST=unix:///custom/docker.sock BUILDX_CONFIG=/custom/buildx docker-compose up",
+    ],
+)
+def test_gateway_selected_by_command(monkeypatch: pytest.MonkeyPatch, cmd: str) -> None:
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    assert "agent-guard[buildx-" in (agent_guard.dispatch(cmd) or "")
+
+
+@pytest.mark.parametrize("word", ["docker", "docker-buildx", "docker-compose"])
+def test_parse_error_names_only_a_docker_command(word: str) -> None:
+    reason = agent_guard.dispatch(f"echo ok && /usr/bin/{word} build 'oops")
+    assert reason and f"`{word}`" in reason and "agent-guard[parse]" in reason
+    assert agent_guard.dispatch(f"cat my-{word}-notes.txt 'oops") is None
+    assert agent_guard.dispatch(f"echo {word} 'oops") is None
+
 
 @pytest.mark.parametrize(
     "command",
     [
         "docker build --ssh default .",
         "docker build --ssh=default .",
-        "docker -H unix:///tmp/docker.sock build . --ssh default",
+        f"docker -H {GATEWAY} build . --ssh default",
         "docker image build --ssh default .",
         "docker builder build --ssh default .",
         "docker buildx build --ssh default .",
@@ -89,8 +144,7 @@ def test_buildx_allow_forms_are_denied(monkeypatch: pytest.MonkeyPatch, command:
         "docker compose up --build",
         "docker compose up --build=true -d",
         "docker-compose up --build",
-        "docker -c myctx buildx build .",
-        "env -i DOCKER_HOST=unix:///tmp/d.sock SSH_AUTH_SOCK=/tmp/evil docker build .",
+        f"env -i DOCKER_HOST={GATEWAY} SSH_AUTH_SOCK=/tmp/evil docker build .",
         "false || unset SSH_AUTH_SOCK; docker build .",
         "false || unset SSH_AUTH_SOCK && docker build .",
         "true && unset SSH_AUTH_SOCK; docker build .",

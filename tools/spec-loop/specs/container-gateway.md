@@ -771,7 +771,7 @@ of a project-relative `unix://./…` value, on the strength of the URL
 authority as a host component and dial a path that does not exist.
 Neither `CONTAINER_HOST` / `DOCKER_HOST` nor
 `sandbox.network.allowUnixSockets` has a usable relative form, so all
-four values are **absolute** per-project paths in the gitignored
+socket values are **absolute** per-project paths in the gitignored
 `.claude/settings.local.json`, never in the committed baseline, added
 by the operator (see *Known gaps*):
 
@@ -788,6 +788,11 @@ by the operator (see *Known gaps*):
   }
 }
 ```
+
+`container-gateway settings` also proposes the absolute path
+`<run-dir>/buildx` as `BUILDX_CONFIG` for project-local client state.
+As with the socket variables, `--apply` reports conflicting values
+and preserves the operator's choice.
 
 ### Binaries inside the sandbox
 
@@ -904,14 +909,20 @@ PYTHONPATH=tools/skill-evals/src magpie-python -m skill_evals.runner \
   which host paths the VM can see; a project root outside the shared
   set fails at mount time with Docker's own error.
   <!-- gap-closes-when: none (narrative) -->
+- An SSH agent can be forwarded into a build: `buildx build --ssh`
+  sends the client's `SSH_AUTH_SOCK` over the `dial-stdio` session, a
+  BuildKit gRPC stream the gateway does not inspect. `agent-guard`
+  mitigates this for visible Docker CLI commands whose selected host
+  matches a gateway socket. It cannot see scripts, `buildctl`,
+  `podman build` or `nerdctl`, or resolve saved contexts or builders.
+  The builder remains off by default and operator-only.
+  <!-- gap-closes-when: none (narrative) -->
 - A BuildKit build step is held to the egress proxy only through the
-  `--build-arg` values the client passes; the internal builder network
-  bridge option is not built yet, while `agent-guard` now enforces
-  the client-side rules (`--ssh`, `--allow`, `bake --set *.ssh` /
-  `*.entitlements`, an active `SSH_AUTH_SOCK` unless `DOCKER_BUILDKIT=0`
-  / `false` selects the classic builder, and config-driven Bake /
-  Compose builds unless `--no-build` is passed) across `docker` /
-  `docker-buildx` / `docker-compose` build invocations.
+  `--build-arg` values the client passes, and can use what the client
+  forwards into the build session (`--ssh`). The client checks for
+  `--ssh`, `--allow`, active SSH sockets and config-driven builds
+  cannot enforce policy inside that stream. The builder has no
+  internal network yet.
   <!-- gap-closes-when: none (narrative) -->
 - An image loaded from the builder carries no project label, so the
   project cannot remove or retag it through the gateway; a per-project

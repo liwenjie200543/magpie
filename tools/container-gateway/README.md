@@ -86,6 +86,7 @@ The docker CLI talks to a docker backend when one exists, otherwise to podman's 
 Persist these per-machine in `.claude/settings.local.json`'s `env` block, and allow the two sockets in `sandbox.network.allowUnixSockets`, never the real daemon socket.
 
 `container-gateway settings` prints that block for a project, computed from the same run directory `serve` binds, so the paths always match.
+It also proposes `BUILDX_CONFIG` under `<run-dir>/buildx` so each project keeps separate buildx state.
 It takes no `--run-dir`: the block ends up in `allowUnixSockets`, so the run directory is always the gateway's default, resolved as `serve` resolves it and checked as `serve` and `status` check it (a symlinked, foreign-owned or group/world-writable component, or a project with no default, exits `2`).
 
 ```bash
@@ -94,7 +95,7 @@ uv run --project tools/container-gateway container-gateway settings --project . 
 ```
 
 Without `--apply` it only prints `{"proposal": {...}}`.
-`--apply` merges the block into the named file: it adds the two `env` keys and two socket entries and keeps everything else; it takes an exclusive `flock`, re-parses the file under it, and refuses to replace it when what is at the path moved before the write (a different inode, as an editor saving by rename leaves, or a changed mtime or size); it writes and fsyncs a sibling temp file and `os.replace`s it, keeping the file's mode; and it refuses a symlinked target, a symlinked directory above it (it creates only that last directory, and works relative to a descriptor of it), or a file that is not a JSON object.
+`--apply` merges the block into the named file: it adds the three `env` keys and two socket entries and keeps everything else; it takes an exclusive `flock`, re-parses the file under it, and refuses to replace it when what is at the path moved before the write (a different inode, as an editor saving by rename leaves, or a changed mtime or size); it writes and fsyncs a sibling temp file and `os.replace`s it, keeping the file's mode; and it refuses a symlinked target, a symlinked directory above it (it creates only that last directory, and works relative to a descriptor of it), or a file that is not a JSON object.
 A file that already carries the block is not rewritten (`status: unchanged`).
 An `env` key that already holds a different value is never overwritten: it is reported under `conflicts` and the command exits `3`; an unmergeable file exits `2` with nothing written.
 It never writes the Linux `allowAllUnixSockets` widening, which is the operator's decision.
@@ -186,14 +187,16 @@ So are `checkpoint`, `restore`, `generate` and `play` (the first two write a hos
 
 BuildKit's own API (`POST /grpc`, `/session`) is a gRPC stream the gateway cannot inspect, so it stays refused.
 With `serve --buildkit` the gateway instead runs one BuildKit builder for the project itself, and buildx reaches it with its `docker-container` driver, which talks to the builder through `docker exec <builder> buildctl dial-stdio`.
-The builder is off unless the operator passes `--buildkit` or lists the project root in the operator-owned `~/.claude/magpie-gateway/buildkit` opt-in file (`<project-path> [--buildkit-memory=...] [--buildkit-pids=...]`; quote or tab-separate project paths containing spaces).
-The session hook refuses symlinks, FIFOs, and sandbox-writable paths for that file, keeps `MAGPIE_CONTAINER_GATEWAY_ARGS` limited to non-widening flags, strips `SSH_AUTH_SOCK` plus `MAGPIE_CONTAINER_GATEWAY_BUILDKIT_*` before starting the gateway, and validates any BuildKit limit flags with the CLI's own parser so invalid limits log a warning and fall back to starting the plain gateway instead of failing cold start.
-You can also start the gateway with `--buildkit` from your own terminal before the session; the hook's `start` is then a no-op, since a gateway already runs for the project.
+The builder is off unless the operator passes `--buildkit`.
+The session hook never passes it: its `MAGPIE_CONTAINER_GATEWAY_ARGS` allow-list leaves out every flag that widens the policy, and the repository can set that variable.
+Start the gateway with `--buildkit` from your own terminal before the session instead; the hook's `start` is then a no-op, since a gateway already runs for the project.
 
-**Client-side `buildx` guardrails.**
-`docker buildx build --ssh default` hands the client's `SSH_AUTH_SOCK` to the builder over the `dial-stdio` session, and `--allow` requests elevated BuildKit entitlements (`security.insecure`, `network.host`).
-Because the session is a BuildKit gRPC stream the gateway does not inspect, the bundled [`agent-guard`](../agent-guard/README.md) rule (`buildx-security`) blocks `--ssh`, `--allow`, `bake --set *.ssh` / `*.entitlements`, any BuildKit-capable build invoked while `SSH_AUTH_SOCK` remains active (explicit `DOCKER_BUILDKIT=0` / `false` classic `docker build` still works when no BuildKit features are needed), and unverifiable config-driven `bake` / `compose` builds (`--no-build` is required for Compose `up` / `create` / `run`).
-`container-gateway settings` also proposes `BUILDX_CONFIG` pointing at `<run-dir>/buildx` so each project isolates its own buildx state.
+**Known limit: an SSH agent can be forwarded into a build.**
+`docker buildx build --ssh default` hands the client's `SSH_AUTH_SOCK` to the builder over the `dial-stdio` session, and a `RUN --mount=type=ssh` step can then use every key the agent holds.
+The gateway cannot see or refuse this: the session is a BuildKit gRPC stream it does not inspect.
+The [agent-guard](../agent-guard/README.md#guards) rule mitigates this on the client when it recognises a gateway socket. It checks visible Docker build commands for `--ssh`, `--allow` and an active SSH agent, and restricts Bake and Compose builds.
+It cannot see commands inside scripts such as `bash ./b.sh`, inspect saved builders or contexts, or check `buildctl`, `podman build` or `nerdctl`. Keep `SSH_AUTH_SOCK` out of the build environment.
+This is one reason the builder is off by default and only the operator can turn it on.
 
 The gateway, not the client, decides how the builder runs, from values fixed in [`builder.py`](src/container_gateway/builder.py):
 
