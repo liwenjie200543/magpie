@@ -919,10 +919,10 @@ PYTHONPATH=tools/skill-evals/src magpie-python -m skill_evals.runner \
   <!-- gap-closes-when: none (narrative) -->
 - A BuildKit build step is held to the egress proxy only through the
   `--build-arg` values the client passes, and can use what the client
-  forwards into the build session (`--ssh`). The client checks for
-  `--ssh`, `--allow`, active SSH sockets and config-driven builds
-  cannot enforce policy inside that stream. The builder has no
-  internal network yet.
+  forwards into the build session (`--ssh`). agent-guard's client
+  checks (`--ssh`, `--allow`, an active SSH socket, config-driven
+  builds) cannot enforce policy inside that stream. The builder has
+  no internal network yet.
   <!-- gap-closes-when: none (narrative) -->
 - An image loaded from the builder carries no project label, so the
   project cannot remove or retag it through the gateway; a per-project
