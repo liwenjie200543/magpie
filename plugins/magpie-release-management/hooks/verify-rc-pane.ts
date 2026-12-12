@@ -27,6 +27,7 @@ import type {
   OverallVerifyStatus,
   VoteTallyState,
 } from './types.js';
+import { promotionDenial } from './promote-guard.js';
 import { evaluateGpgCommand } from './gpg-passphrase-guard.js';
 import {
   renderVoteTallyBandComponent,
@@ -648,7 +649,7 @@ export function applyJvmSkipRules(
  * 1. Initializes or updates the verifyRcState atom before command execution.
  * 2. Invokes next(e) to run the CLI tool.
  * 3. Parses stdout / result JSON to update step status, details, and overall rollup.
- * 4. Fails open on any error other than a refused gpg passphrase.
+ * 4. Checks operator-only commands before running verification or calling next.
  */
 export async function handleBashToolCall($: any, e: any, next: any): Promise<any> {
   const command =
@@ -660,6 +661,9 @@ export async function handleBashToolCall($: any, e: any, next: any): Promise<any
   if (!command) {
     return typeof next === 'function' ? next(e) : undefined;
   }
+
+  const promotion = promotionDenial(command);
+  if (promotion) return { deny: promotion };
 
   const gpgGuard = evaluateGpgCommand(command);
   if (gpgGuard.blocked) {
