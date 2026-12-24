@@ -251,8 +251,13 @@ passing the arguments as the RM typed them:
 
 ```bash
 uv run --project <framework>/tools/release-config release-config preflight \
-  --skill rc-cut <version> [<rcN>] [--allow-unreviewed-archive]
+  --skill rc-cut <version> [<rcN>] [--allow-unreviewed-archive] > <scratch>/rc-cut-preflight.json
 ```
+
+Before emitting any `atr` command, give the RM the shipped [ATR client baseline check](../../atr-client-preflight.md) command with this saved pre-flight to run in their own terminal, on the machine where `atr` will run.
+Ask for its saved JSON and do not emit the first `atr` command until the checker result comes back.
+Surface its message and warnings, and stop on any blocker in that result before every `atr` command.
+A Step 0 report without the checker result is not itself a blocker, but it does not authorize emitting an `atr` command while the checker result is absent.
 
 It covers the argument formats (the source version and RC rule in *Inputs*),
 the required `release-build.md` and `release-management-config.md` keys,
@@ -266,6 +271,7 @@ Surface `warnings` and carry on; an accepted `--allow-unreviewed-archive` is car
 Then check what the tool cannot see:
 
 1. **Planning issue found**: `--planning-issue <url>`, or a planning issue on `<upstream>` with `<version>` in its title.
+   An issue found by its title counts only when a committer opened it (association `OWNER`, `MEMBER` or `COLLABORATOR`); otherwise show it to the RM and ask for `--planning-issue`.
 2. **Prep PR merged**: the planning issue shows it (label `prep-pr-open` absent, or PR in `merged` state); if not, block.
 3. **Every tag is free.** For a conventional release, check `<version>-<rcN>`.
    For a wave, check the rendered `wave_tag` and every component `rc_tag` from

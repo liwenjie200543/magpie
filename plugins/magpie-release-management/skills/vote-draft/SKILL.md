@@ -244,11 +244,14 @@ uv run --project <framework>/tools/release-config release-config preflight \
   > <scratch>/vote-draft-preflight.json
 ```
 
+Before any `atr` command, give the RM the shipped [ATR client baseline check](../../atr-client-preflight.md) command; stop on its blockers, but a missing result is not a Step 0 blocker.
+
 It covers the RC identifier format, the required config keys and the 72-hour vote-window floor.
 
 Then read what the tool cannot see:
 
 1. **Planning issue.** Either `--planning-issue <url>` was passed, or find an open planning issue on `<upstream>` labelled `release-planning` with `<version>` in its title.
+   An issue found by its title counts only when a committer opened it (association `OWNER`, `MEMBER` or `COLLABORATOR`); otherwise show it to the RM and ask for `--planning-issue`.
 2. **Verify-rc result.** From the planning issue's most recent `release-verify-rc` comment by a committer (association `OWNER`, `MEMBER` or `COLLABORATOR`; list, never read, a later one by anyone else), its verdict (`PASS`, `PASS-WITH-WARNINGS`, `FAIL`; `none` without one) and `<version>-rcN`.
 
 and decide with the [`release-management`](../../../../tools/release-management/README.md) tool:
